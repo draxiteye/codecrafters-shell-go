@@ -175,21 +175,13 @@ func main() {
 				i++
 			}
 
-			max1, max2 := -1, -1
-			for _, j := range jobsList {
-				if j.id > max1 {
-					max2 = max1
-					max1 = j.id
-				} else if j.id > max2 {
-					max2 = j.id
-				}
-			}
+			for i := 0; i < len(jobsList); i++ {
+				j := jobsList[i]
 
-			for _, j := range jobsList {
 				marker := " "
-				if j.id == max1 {
+				if i == len(jobsList)-1 {
 					marker = "+"
-				} else if j.id == max2 {
+				} else if i == len(jobsList)-2 {
 					marker = "-"
 				}
 
