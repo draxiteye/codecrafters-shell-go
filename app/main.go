@@ -11,18 +11,35 @@ import (
 func parseCommand(input string) []string {
 var args []string
 var current strings.Builder
-inSingleQuote := false
 
+inSingleQuote := false
+inDoubleQuote := false
 
 for _, ch := range input {
-	switch {
-	case ch == '\'':
-		inSingleQuote = !inSingleQuote
+	switch ch {
 
-	case (ch == ' ' || ch == '\t') && !inSingleQuote:
-		if current.Len() > 0 {
-			args = append(args, current.String())
-			current.Reset()
+	case '\'':
+		if !inDoubleQuote {
+			inSingleQuote = !inSingleQuote
+		} else {
+			current.WriteRune(ch)
+		}
+
+	case '"':
+		if !inSingleQuote {
+			inDoubleQuote = !inDoubleQuote
+		} else {
+			current.WriteRune(ch)
+		}
+
+	case ' ', '\t':
+		if inSingleQuote || inDoubleQuote {
+			current.WriteRune(ch)
+		} else {
+			if current.Len() > 0 {
+				args = append(args, current.String())
+				current.Reset()
+			}
 		}
 
 	default:
@@ -35,7 +52,6 @@ if current.Len() > 0 {
 }
 
 return args
-
 
 }
 
