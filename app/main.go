@@ -107,6 +107,29 @@ for {
 		continue
 	}
 
+	// Handle > and 1>
+	var redirectFile string
+
+	for i := 0; i < len(parts); i++ {
+		if parts[i] == ">" || parts[i] == "1>" {
+			if i+1 < len(parts) {
+				redirectFile = parts[i+1]
+				parts = append(parts[:i], parts[i+2:]...)
+			}
+			break
+		}
+	}
+
+	var stdout *os.File = os.Stdout
+
+	if redirectFile != "" {
+		file, err := os.Create(redirectFile)
+		if err == nil {
+			stdout = file
+			defer file.Close()
+		}
+	}
+
 	cmdName := parts[0]
 
 	switch cmdName {
@@ -115,11 +138,11 @@ for {
 		os.Exit(0)
 
 	case "echo":
-		fmt.Println(strings.Join(parts[1:], " "))
+		fmt.Fprintln(stdout, strings.Join(parts[1:], " "))
 
 	case "pwd":
 		dir, _ := os.Getwd()
-		fmt.Println(dir)
+		fmt.Fprintln(stdout, dir)
 
 	case "cd":
 		if len(parts) < 2 {
@@ -146,21 +169,21 @@ for {
 
 		switch target {
 		case "echo", "exit", "type", "pwd", "cd":
-			fmt.Printf("%s is a shell builtin\n", target)
+			fmt.Fprintf(stdout, "%s is a shell builtin\n", target)
 
 		default:
 			path, err := exec.LookPath(target)
 			if err != nil {
-				fmt.Printf("%s: not found\n", target)
+				fmt.Fprintf(stdout, "%s: not found\n", target)
 			} else {
-				fmt.Printf("%s is %s\n", target, path)
+				fmt.Fprintf(stdout, "%s is %s\n", target, path)
 			}
 		}
 
 	default:
 		cmd := exec.Command(cmdName, parts[1:]...)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stdout
+		cmd.Stdout = stdout
+		cmd.Stderr = os.Stderr
 
 		err := cmd.Run()
 		if err != nil {
