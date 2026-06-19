@@ -46,14 +46,12 @@ func parseCommand(input string) []string {
 			} else {
 				current.WriteByte(ch)
 			}
-
 		case '"':
 			if !inSingleQuote {
 				inDoubleQuote = !inDoubleQuote
 			} else {
 				current.WriteByte(ch)
 			}
-
 		case ' ', '\t':
 			if inSingleQuote || inDoubleQuote {
 				current.WriteByte(ch)
@@ -63,7 +61,6 @@ func parseCommand(input string) []string {
 					current.Reset()
 				}
 			}
-
 		default:
 			current.WriteByte(ch)
 		}
@@ -105,30 +102,42 @@ func main() {
 			continue
 		}
 
-		var stdoutFile string
-		var stderrFile string
-		appendMode := false
+		var stdoutFile, stderrFile string
+		stdoutAppend := false
+		stderrAppend := false
 
 		i := 0
 		for i < len(parts) {
 			switch parts[i] {
+
 			case ">", "1>":
 				if i+1 < len(parts) {
 					stdoutFile = parts[i+1]
-					appendMode = false
+					stdoutAppend = false
 					parts = append(parts[:i], parts[i+2:]...)
 					continue
 				}
+
 			case ">>", "1>>":
 				if i+1 < len(parts) {
 					stdoutFile = parts[i+1]
-					appendMode = true
+					stdoutAppend = true
 					parts = append(parts[:i], parts[i+2:]...)
 					continue
 				}
+
 			case "2>":
 				if i+1 < len(parts) {
 					stderrFile = parts[i+1]
+					stderrAppend = false
+					parts = append(parts[:i], parts[i+2:]...)
+					continue
+				}
+
+			case "2>>":
+				if i+1 < len(parts) {
+					stderrFile = parts[i+1]
+					stderrAppend = true
 					parts = append(parts[:i], parts[i+2:]...)
 					continue
 				}
@@ -143,7 +152,7 @@ func main() {
 			var f *os.File
 			var err error
 
-			if appendMode {
+			if stdoutAppend {
 				f, err = os.OpenFile(stdoutFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 			} else {
 				f, err = os.Create(stdoutFile)
@@ -156,7 +165,15 @@ func main() {
 		}
 
 		if stderrFile != "" {
-			f, err := os.Create(stderrFile)
+			var f *os.File
+			var err error
+
+			if stderrAppend {
+				f, err = os.OpenFile(stderrFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+			} else {
+				f, err = os.Create(stderrFile)
+			}
+
 			if err == nil {
 				stderr = f
 				defer f.Close()
