@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 )
 
@@ -20,33 +21,54 @@ func main() {
 
 		command = strings.TrimSpace(command)
 
-		if command == "exit" {
-			break
-		}
-
-		if strings.HasPrefix(command, "echo ") {
-			fmt.Println(strings.TrimPrefix(command, "echo "))
+		if command == "" {
 			continue
 		}
 
-		if command == "pwd" {
+		parts := strings.Fields(command)
+		cmdName := parts[0]
+
+		switch cmdName {
+
+		case "exit":
+			os.Exit(0)
+
+		case "echo":
+			fmt.Println(strings.Join(parts[1:], " "))
+
+		case "pwd":
 			dir, _ := os.Getwd()
 			fmt.Println(dir)
-			continue
-		}
 
-		if strings.HasPrefix(command, "type ") {
-			arg := strings.TrimPrefix(command, "type ")
-
-			switch arg {
-			case "echo", "exit", "type", "pwd":
-				fmt.Printf("%s is a shell builtin\n", arg)
-			default:
-				fmt.Printf("%s: not found\n", arg)
+		case "type":
+			if len(parts) < 2 {
+				continue
 			}
-			continue
-		}
 
-		fmt.Println(command + ": command not found")
+			target := parts[1]
+
+			switch target {
+			case "echo", "exit", "type", "pwd":
+				fmt.Printf("%s is a shell builtin\n", target)
+
+			default:
+				path, err := exec.LookPath(target)
+				if err != nil {
+					fmt.Printf("%s: not found\n", target)
+				} else {
+					fmt.Printf("%s is %s\n", target, path)
+				}
+			}
+
+		default:
+			cmd := exec.Command(cmdName, parts[1:]...)
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stdout
+
+			err := cmd.Run()
+			if err != nil {
+				fmt.Printf("%s: command not found\n", cmdName)
+			}
+		}
 	}
 }
