@@ -4,6 +4,7 @@ import (
 "bufio"
 "fmt"
 "os"
+"os/exec"
 "path/filepath"
 "strings"
 )
@@ -59,7 +60,18 @@ for {
 		continue
 	}
 
-	fmt.Println(command + ": command not found")
+	parts := strings.Fields(command)
+	if len(parts) == 0 {
+		continue
+	}
+
+	cmd := exec.Command(parts[0], parts[1:]...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		fmt.Printf("%s: command not found\n", parts[0])
+	}
 }
 
 
