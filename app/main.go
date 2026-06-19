@@ -90,6 +90,17 @@ func isBuiltin(cmd string) bool {
 	return false
 }
 
+func getMarker(index int) string {
+	n := len(jobsList) - 1 - index
+	if n == 0 {
+		return "+"
+	}
+	if n == 1 {
+		return "-"
+	}
+	return " "
+}
+
 func main() {
 	reader := bufio.NewReader(os.Stdin)
 	jobCounter := 0
@@ -242,11 +253,10 @@ func main() {
 			}
 
 		case "jobs":
-			for _, j := range jobsList {
-				marker := "+"
-				status := fmt.Sprintf("%-24s", j.status)
-				cmd := j.command
-				fmt.Printf("[%d]%s  %s%s\n", j.id, marker, status, cmd)
+			for i := 0; i < len(jobsList); i++ {
+				marker := getMarker(i)
+				status := fmt.Sprintf("%-24s", jobsList[i].status)
+				fmt.Printf("[%d]%s  %s%s\n", jobsList[i].id, marker, status, jobsList[i].command)
 			}
 
 		default:
@@ -264,6 +274,7 @@ func main() {
 			if background {
 				jobCounter++
 				cmdStr := strings.Join(parts, " ")
+
 				jobsList = append(jobsList, Job{
 					id:      jobCounter,
 					pid:     0,
