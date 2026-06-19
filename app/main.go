@@ -168,6 +168,7 @@ func main() {
 				}
 
 				if j.status == "Done" {
+					fmt.Printf("[%d]+  Done                    %s\n", j.id, j.command)
 					jobsList = append(jobsList[:i], jobsList[i+1:]...)
 					continue
 				}
@@ -175,13 +176,21 @@ func main() {
 				i++
 			}
 
-			for i := 0; i < len(jobsList); i++ {
-				j := jobsList[i]
+			max1, max2 := -1, -1
+			for _, j := range jobsList {
+				if j.id > max1 {
+					max2 = max1
+					max1 = j.id
+				} else if j.id > max2 {
+					max2 = j.id
+				}
+			}
 
+			for _, j := range jobsList {
 				marker := " "
-				if i == len(jobsList)-1 {
+				if j.id == max1 {
 					marker = "+"
-				} else if i == len(jobsList)-2 {
+				} else if j.id == max2 {
 					marker = "-"
 				}
 
