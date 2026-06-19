@@ -10,7 +10,7 @@ import (
 
 type Job struct {
 	id      int
-	pid     int
+	cmd     *exec.Cmd
 	command string
 	status  string
 }
@@ -90,8 +90,8 @@ func isBuiltin(cmd string) bool {
 	return false
 }
 
-func getMarker(index int) string {
-	n := len(jobsList) - 1 - index
+func getMarker(i int) string {
+	n := len(jobsList) - 1 - i
 	if n == 0 {
 		return "+"
 	}
@@ -99,6 +99,16 @@ func getMarker(index int) string {
 		return "-"
 	}
 	return " "
+}
+
+func cleanDoneJobs() {
+	newJobs := []Job{}
+	for _, j := range jobsList {
+		if j.status != "Done" {
+			newJobs = append(newJobs, j)
+		}
+	}
+	jobsList = newJobs
 }
 
 func main() {
@@ -130,7 +140,6 @@ func main() {
 		i := 0
 		for i < len(parts) {
 			switch parts[i] {
-
 			case ">", "1>":
 				if i+1 < len(parts) {
 					stdoutFile = parts[i+1]
@@ -138,7 +147,6 @@ func main() {
 					parts = append(parts[:i], parts[i+2:]...)
 					continue
 				}
-
 			case ">>", "1>>":
 				if i+1 < len(parts) {
 					stdoutFile = parts[i+1]
@@ -146,7 +154,6 @@ func main() {
 					parts = append(parts[:i], parts[i+2:]...)
 					continue
 				}
-
 			case "2>":
 				if i+1 < len(parts) {
 					stderrFile = parts[i+1]
@@ -154,7 +161,6 @@ func main() {
 					parts = append(parts[:i], parts[i+2:]...)
 					continue
 				}
-
 			case "2>>":
 				if i+1 < len(parts) {
 					stderrFile = parts[i+1]
@@ -253,10 +259,33 @@ func main() {
 			}
 
 		case "jobs":
-			for i := 0; i < len(jobsList); i++ {
+			i := 0
+			for i < len(jobsList) {
+				j := &jobsList[i]
+
+				if j.status == "Running" {
+					if j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
+						j.status = "Done"
+					}
+				}
+
+				if j.status == "Done" {
+					fmt.Printf("[%d]+  Done                    %s\n", j.id, j.command)
+					jobsList = append(jobsList[:i], jobsList[i+1:]...)
+					continue
+				}
+
 				marker := getMarker(i)
-				status := fmt.Sprintf("%-24s", jobsList[i].status)
-				fmt.Printf("[%d]%s  %s%s\n", jobsList[i].id, marker, status, jobsList[i].command)
+				status := fmt.Sprintf("%-24s", j.status)
+
+				cmdStr := j.command
+				if j.status == "Running" {
+					cmdStr += " &"
+				}
+
+				fmt.Printf("[%d]%s  %s%s\n", j.id, marker, status, cmdStr)
+
+				i++
 			}
 
 		default:
@@ -273,18 +302,19 @@ func main() {
 
 			if background {
 				jobCounter++
-				cmdStr := strings.Join(parts, " ")
 
-				jobsList = append(jobsList, Job{
+				job := Job{
 					id:      jobCounter,
-					pid:     0,
-					command: cmdStr,
+					cmd:     cmd,
+					command: strings.Join(parts, " "),
 					status:  "Running",
-				})
+				}
+
+				jobsList = append(jobsList, job)
 
 				err := cmd.Start()
 				if err == nil {
-					jobsList[len(jobsList)-1].pid = cmd.Process.Pid
+					jobsList[len(jobsList)-1].cmd = cmd
 				}
 
 				fmt.Printf("[%d] %d\n", jobCounter, cmd.Process.Pid)
