@@ -184,7 +184,7 @@ func main() {
 			cmd.Stdout = stdout
 			cmd.Stderr = os.Stderr
 
-			_ = cmd.Run() /
+			_ = cmd.Run()
 		}
 	}
 }
