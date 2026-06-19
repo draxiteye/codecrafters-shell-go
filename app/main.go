@@ -8,8 +8,40 @@ import (
 "strings"
 )
 
+func parseCommand(input string) []string {
+var args []string
+var current strings.Builder
+inSingleQuote := false
+
+
+for _, ch := range input {
+	switch {
+	case ch == '\'':
+		inSingleQuote = !inSingleQuote
+
+	case (ch == ' ' || ch == '\t') && !inSingleQuote:
+		if current.Len() > 0 {
+			args = append(args, current.String())
+			current.Reset()
+		}
+
+	default:
+		current.WriteRune(ch)
+	}
+}
+
+if current.Len() > 0 {
+	args = append(args, current.String())
+}
+
+return args
+
+
+}
+
 func main() {
 reader := bufio.NewReader(os.Stdin)
+
 
 for {
 	fmt.Print("$ ")
@@ -25,7 +57,11 @@ for {
 		continue
 	}
 
-	parts := strings.Fields(command)
+	parts := parseCommand(command)
+	if len(parts) == 0 {
+		continue
+	}
+
 	cmdName := parts[0]
 
 	switch cmdName {
@@ -87,5 +123,6 @@ for {
 		}
 	}
 }
+
 
 }
