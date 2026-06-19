@@ -8,6 +8,15 @@ import (
 	"strings"
 )
 
+type Job struct {
+	id      int
+	pid     int
+	command string
+	status  string
+}
+
+var jobsList []Job
+
 func parseCommand(input string) []string {
 	var args []string
 	var current strings.Builder
@@ -83,8 +92,7 @@ func isBuiltin(cmd string) bool {
 
 func main() {
 	reader := bufio.NewReader(os.Stdin)
-
-	jobCount := 0
+	jobCounter := 0
 
 	for {
 		fmt.Print("$ ")
@@ -234,7 +242,12 @@ func main() {
 			}
 
 		case "jobs":
-			continue
+			for _, j := range jobsList {
+				marker := "+"
+				status := fmt.Sprintf("%-24s", j.status)
+				cmd := j.command
+				fmt.Printf("[%d]%s  %s%s\n", j.id, marker, status, cmd)
+			}
 
 		default:
 			path, err := exec.LookPath(cmdName)
@@ -249,13 +262,21 @@ func main() {
 			cmd.Stderr = stderr
 
 			if background {
-				jobCount++
+				jobCounter++
+				cmdStr := strings.Join(parts, " ")
+				jobsList = append(jobsList, Job{
+					id:      jobCounter,
+					pid:     0,
+					command: cmdStr,
+					status:  "Running",
+				})
+
 				err := cmd.Start()
-				if err != nil {
-					fmt.Fprintf(stderr, "failed to start job\n")
-					continue
+				if err == nil {
+					jobsList[len(jobsList)-1].pid = cmd.Process.Pid
 				}
-				fmt.Printf("[%d] %d\n", jobCount, cmd.Process.Pid)
+
+				fmt.Printf("[%d] %d\n", jobCounter, cmd.Process.Pid)
 			} else {
 				_ = cmd.Run()
 			}
