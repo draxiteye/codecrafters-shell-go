@@ -4,6 +4,7 @@ import (
 "bufio"
 "fmt"
 "os"
+"strings"
 )
 
 func main() {
@@ -19,8 +20,15 @@ for {
 		os.Exit(1)
 	}
 
-	fmt.Println(command[:len(command)-1] + ": command not found")
+	command = strings.TrimSpace(command)
+
+	if command == "exit" {
+		break
+	}
+
+	fmt.Println(command + ": command not found")
 }
 
 
 }
+
