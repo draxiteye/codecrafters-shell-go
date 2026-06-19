@@ -84,6 +84,8 @@ func isBuiltin(cmd string) bool {
 func main() {
 	reader := bufio.NewReader(os.Stdin)
 
+	jobCount := 0
+
 	for {
 		fmt.Print("$ ")
 
@@ -143,6 +145,12 @@ func main() {
 				}
 			}
 			i++
+		}
+
+		background := false
+		if len(parts) > 0 && parts[len(parts)-1] == "&" {
+			background = true
+			parts = parts[:len(parts)-1]
 		}
 
 		stdout := os.Stdout
@@ -240,7 +248,17 @@ func main() {
 			cmd.Stdout = stdout
 			cmd.Stderr = stderr
 
-			_ = cmd.Run()
+			if background {
+				jobCount++
+				err := cmd.Start()
+				if err != nil {
+					fmt.Fprintf(stderr, "failed to start job\n")
+					continue
+				}
+				fmt.Printf("[%d] %d\n", jobCount, cmd.Process.Pid)
+			} else {
+				_ = cmd.Run()
+			}
 		}
 	}
 }
