@@ -94,17 +94,6 @@ func isBuiltin(cmd string) bool {
 	return false
 }
 
-func markerFor(i int, jobs []Job) string {
-	n := len(jobs) - 1 - i
-	if n == 0 {
-		return "+"
-	}
-	if n == 1 {
-		return "-"
-	}
-	return " "
-}
-
 func main() {
 	reader := bufio.NewReader(os.Stdin)
 	jobCounter := 0
@@ -188,19 +177,28 @@ func main() {
 					continue
 				}
 
+				i++
+			}
+
+			snapshot := make([]Job, len(jobsList))
+			copy(snapshot, jobsList)
+
+			for i := 0; i < len(snapshot); i++ {
+				j := snapshot[i]
+
+				marker := " "
+				if i == len(snapshot)-1 {
+					marker = "+"
+				} else if i == len(snapshot)-2 {
+					marker = "-"
+				}
+
 				cmdStr := j.command
 				if j.status == "Running" {
 					cmdStr += " &"
 				}
 
-				fmt.Printf("[%d]%s  %-24s%s\n",
-					j.id,
-					markerFor(i, jobsList),
-					j.status,
-					cmdStr,
-				)
-
-				i++
+				fmt.Printf("[%d]%s  %-24s%s\n", j.id, marker, j.status, cmdStr)
 			}
 
 			mu.Unlock()
