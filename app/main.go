@@ -105,7 +105,7 @@ func main() {
 			continue
 		}
 
-		// redirection
+		// handle redirection
 		var redirectFile string
 		for i := 0; i < len(parts); i++ {
 			if parts[i] == ">" || parts[i] == "1>" {
@@ -181,6 +181,10 @@ func main() {
 			}
 
 			cmd := exec.Command(path, parts[1:]...)
+
+			
+			cmd.Args[0] = cmdName
+
 			cmd.Stdout = stdout
 			cmd.Stderr = os.Stderr
 
