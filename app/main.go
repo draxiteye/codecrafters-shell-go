@@ -33,11 +33,19 @@ for {
 		continue
 	}
 
+	if command == "pwd" {
+		dir, err := os.Getwd()
+		if err == nil {
+			fmt.Println(dir)
+		}
+		continue
+	}
+
 	if strings.HasPrefix(command, "type ") {
 		arg := strings.TrimPrefix(command, "type ")
 
 		switch arg {
-		case "echo", "exit", "type":
+		case "echo", "exit", "type", "pwd":
 			fmt.Printf("%s is a shell builtin\n", arg)
 		default:
 			found := false
