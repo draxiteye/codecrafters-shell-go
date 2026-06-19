@@ -4,6 +4,7 @@ import (
 "bufio"
 "fmt"
 "os"
+"path/filepath"
 "strings"
 )
 
@@ -38,7 +39,22 @@ for {
 		case "echo", "exit", "type":
 			fmt.Printf("%s is a shell builtin\n", arg)
 		default:
-			fmt.Printf("%s: not found\n", arg)
+			found := false
+
+			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+				fullPath := filepath.Join(dir, arg)
+
+				info, err := os.Stat(fullPath)
+				if err == nil && !info.IsDir() && info.Mode()&0111 != 0 {
+					fmt.Printf("%s is %s\n", arg, fullPath)
+					found = true
+					break
+				}
+			}
+
+			if !found {
+				fmt.Printf("%s: not found\n", arg)
+			}
 		}
 		continue
 	}
