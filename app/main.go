@@ -25,17 +25,17 @@ func parseCommand(input string) []string {
 	var args []string
 	var current strings.Builder
 
-	inSingleQuote := false
-	inDoubleQuote := false
+	inSingle := false
+	inDouble := false
 
 	for i := 0; i < len(input); i++ {
-		ch := input[i]
+		c := input[i]
 
-		if inDoubleQuote && ch == '\\' {
+		if inDouble && c == '\\' {
 			if i+1 < len(input) {
-				next := input[i+1]
-				if next == '"' || next == '\\' {
-					current.WriteByte(next)
+				n := input[i+1]
+				if n == '"' || n == '\\' {
+					current.WriteByte(n)
 					i++
 					continue
 				}
@@ -44,7 +44,7 @@ func parseCommand(input string) []string {
 			}
 		}
 
-		if !inSingleQuote && !inDoubleQuote && ch == '\\' {
+		if !inSingle && !inDouble && c == '\\' {
 			if i+1 < len(input) {
 				current.WriteByte(input[i+1])
 				i++
@@ -52,22 +52,22 @@ func parseCommand(input string) []string {
 			continue
 		}
 
-		switch ch {
+		switch c {
 		case '\'':
-			if !inDoubleQuote {
-				inSingleQuote = !inSingleQuote
+			if !inDouble {
+				inSingle = !inSingle
 			} else {
-				current.WriteByte(ch)
+				current.WriteByte(c)
 			}
 		case '"':
-			if !inSingleQuote {
-				inDoubleQuote = !inDoubleQuote
+			if !inSingle {
+				inDouble = !inDouble
 			} else {
-				current.WriteByte(ch)
+				current.WriteByte(c)
 			}
 		case ' ', '\t':
-			if inSingleQuote || inDoubleQuote {
-				current.WriteByte(ch)
+			if inSingle || inDouble {
+				current.WriteByte(c)
 			} else {
 				if current.Len() > 0 {
 					args = append(args, current.String())
@@ -75,7 +75,7 @@ func parseCommand(input string) []string {
 				}
 			}
 		default:
-			current.WriteByte(ch)
+			current.WriteByte(c)
 		}
 	}
 
@@ -94,7 +94,7 @@ func isBuiltin(cmd string) bool {
 	return false
 }
 
-func markerFor(i int) string {
+func marker(i int) string {
 	n := len(jobsList) - 1 - i
 	if n == 0 {
 		return "+"
@@ -114,7 +114,7 @@ func main() {
 
 		line, err := reader.ReadString('\n')
 		if err != nil {
-			os.Exit(0)
+			return
 		}
 
 		line = strings.TrimSpace(line)
@@ -127,13 +127,83 @@ func main() {
 			continue
 		}
 
+		var stdoutFile, stderrFile string
+		stdoutAppend := false
+		stderrAppend := false
+
+		for i := 0; i < len(parts); i++ {
+			switch parts[i] {
+			case ">", "1>":
+				if i+1 < len(parts) {
+					stdoutFile = parts[i+1]
+					parts = append(parts[:i], parts[i+2:]...)
+					i--
+				}
+			case ">>", "1>>":
+				if i+1 < len(parts) {
+					stdoutFile = parts[i+1]
+					stdoutAppend = true
+					parts = append(parts[:i], parts[i+2:]...)
+					i--
+				}
+			case "2>":
+				if i+1 < len(parts) {
+					stderrFile = parts[i+1]
+					parts = append(parts[:i], parts[i+2:]...)
+					i--
+				}
+			case "2>>":
+				if i+1 < len(parts) {
+					stderrFile = parts[i+1]
+					stderrAppend = true
+					parts = append(parts[:i], parts[i+2:]...)
+					i--
+				}
+			}
+		}
+
 		background := false
-		if parts[len(parts)-1] == "&" {
+		if len(parts) > 0 && parts[len(parts)-1] == "&" {
 			background = true
 			parts = parts[:len(parts)-1]
 		}
 
+		if len(parts) == 0 {
+			continue
+		}
+
 		cmdName := parts[0]
+
+		var stdout = os.Stdout
+		var stderr = os.Stderr
+
+		if stdoutFile != "" {
+			var f *os.File
+			var err error
+			if stdoutAppend {
+				f, err = os.OpenFile(stdoutFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+			} else {
+				f, err = os.Create(stdoutFile)
+			}
+			if err == nil {
+				stdout = f
+				defer f.Close()
+			}
+		}
+
+		if stderrFile != "" {
+			var f *os.File
+			var err error
+			if stderrAppend {
+				f, err = os.OpenFile(stderrFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+			} else {
+				f, err = os.Create(stderrFile)
+			}
+			if err == nil {
+				stderr = f
+				defer f.Close()
+			}
+		}
 
 		switch cmdName {
 
@@ -141,11 +211,11 @@ func main() {
 			os.Exit(0)
 
 		case "echo":
-			fmt.Println(strings.Join(parts[1:], " "))
+			fmt.Fprintln(stdout, strings.Join(parts[1:], " "))
 
 		case "pwd":
 			dir, _ := os.Getwd()
-			fmt.Println(dir)
+			fmt.Fprintln(stdout, dir)
 
 		case "cd":
 			dir := parts[1]
@@ -153,25 +223,24 @@ func main() {
 				dir = os.Getenv("HOME")
 			}
 			if err := os.Chdir(dir); err != nil {
-				fmt.Printf("cd: %s: No such file or directory\n", parts[1])
+				fmt.Fprintf(stderr, "cd: %s: No such file or directory\n", parts[1])
 			}
 
 		case "type":
 			target := parts[1]
 			if isBuiltin(target) {
-				fmt.Printf("%s is a shell builtin\n", target)
+				fmt.Fprintf(stdout, "%s is a shell builtin\n", target)
 			} else {
 				path, err := exec.LookPath(target)
 				if err != nil {
-					fmt.Printf("%s: not found\n", target)
+					fmt.Fprintf(stdout, "%s: not found\n", target)
 				} else {
-					fmt.Printf("%s is %s\n", target, path)
+					fmt.Fprintf(stdout, "%s is %s\n", target, path)
 				}
 			}
 
 		case "jobs":
 			mu.Lock()
-
 			i := 0
 			for i < len(jobsList) {
 				j := &jobsList[i]
@@ -195,25 +264,26 @@ func main() {
 
 				fmt.Printf("[%d]%s  %-24s%s\n",
 					j.id,
-					markerFor(i),
+					marker(i),
 					j.status,
 					cmdStr,
 				)
 
 				i++
 			}
-
 			mu.Unlock()
 
 		default:
 			path, err := exec.LookPath(cmdName)
 			if err != nil {
-				fmt.Printf("%s: command not found\n", cmdName)
+				fmt.Fprintf(stderr, "%s: command not found\n", cmdName)
 				continue
 			}
 
 			cmd := exec.Command(path, parts[1:]...)
 			cmd.Args[0] = cmdName
+			cmd.Stdout = stdout
+			cmd.Stderr = stderr
 
 			if background {
 				jobCounter++
@@ -230,20 +300,18 @@ func main() {
 				idx := len(jobsList) - 1
 				mu.Unlock()
 
-				cmd.Start()
+				if err := cmd.Start(); err == nil {
+					fmt.Printf("[%d] %d\n", jobCounter, cmd.Process.Pid)
 
-				fmt.Printf("[%d] %d\n", jobCounter, cmd.Process.Pid)
-
-				go func(j *Job, c *exec.Cmd) {
-					_ = c.Wait()
-					mu.Lock()
-					j.status = "Done"
-					mu.Unlock()
-				}(&jobsList[idx], cmd)
+					go func(j *Job, c *exec.Cmd) {
+						_ = c.Wait()
+						mu.Lock()
+						j.status = "Done"
+						mu.Unlock()
+					}(&jobsList[idx], cmd)
+				}
 
 			} else {
-				cmd.Stdout = os.Stdout
-				cmd.Stderr = os.Stderr
 				_ = cmd.Run()
 			}
 		}
