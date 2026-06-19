@@ -10,6 +10,7 @@ import (
 func main() {
 reader := bufio.NewReader(os.Stdin)
 
+
 for {
 	fmt.Print("$ ")
 
@@ -30,9 +31,20 @@ for {
 		continue
 	}
 
+	if strings.HasPrefix(command, "type ") {
+		arg := strings.TrimPrefix(command, "type ")
+
+		switch arg {
+		case "echo", "exit", "type":
+			fmt.Printf("%s is a shell builtin\n", arg)
+		default:
+			fmt.Printf("%s: not found\n", arg)
+		}
+		continue
+	}
+
 	fmt.Println(command + ": command not found")
 }
 
 
 }
-
