@@ -107,17 +107,26 @@ func main() {
 
 		var stdoutFile string
 		var stderrFile string
+		appendMode := false
 
 		i := 0
 		for i < len(parts) {
-			if parts[i] == ">" || parts[i] == "1>" {
+			switch parts[i] {
+			case ">", "1>":
 				if i+1 < len(parts) {
 					stdoutFile = parts[i+1]
+					appendMode = false
 					parts = append(parts[:i], parts[i+2:]...)
 					continue
 				}
-			}
-			if parts[i] == "2>" {
+			case ">>", "1>>":
+				if i+1 < len(parts) {
+					stdoutFile = parts[i+1]
+					appendMode = true
+					parts = append(parts[:i], parts[i+2:]...)
+					continue
+				}
+			case "2>":
 				if i+1 < len(parts) {
 					stderrFile = parts[i+1]
 					parts = append(parts[:i], parts[i+2:]...)
@@ -131,7 +140,15 @@ func main() {
 		stderr := os.Stderr
 
 		if stdoutFile != "" {
-			f, err := os.Create(stdoutFile)
+			var f *os.File
+			var err error
+
+			if appendMode {
+				f, err = os.OpenFile(stdoutFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+			} else {
+				f, err = os.Create(stdoutFile)
+			}
+
 			if err == nil {
 				stdout = f
 				defer f.Close()
@@ -176,6 +193,7 @@ func main() {
 			if len(parts) < 2 {
 				continue
 			}
+
 			target := parts[1]
 
 			if isBuiltin(target) {
