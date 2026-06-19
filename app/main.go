@@ -105,24 +105,44 @@ func main() {
 			continue
 		}
 
-		// handle redirection
-		var redirectFile string
-		for i := 0; i < len(parts); i++ {
+		var stdoutFile string
+		var stderrFile string
+
+		i := 0
+		for i < len(parts) {
 			if parts[i] == ">" || parts[i] == "1>" {
 				if i+1 < len(parts) {
-					redirectFile = parts[i+1]
+					stdoutFile = parts[i+1]
 					parts = append(parts[:i], parts[i+2:]...)
+					continue
 				}
-				break
 			}
+			if parts[i] == "2>" {
+				if i+1 < len(parts) {
+					stderrFile = parts[i+1]
+					parts = append(parts[:i], parts[i+2:]...)
+					continue
+				}
+			}
+			i++
 		}
 
 		stdout := os.Stdout
-		if redirectFile != "" {
-			file, err := os.Create(redirectFile)
+		stderr := os.Stderr
+
+		if stdoutFile != "" {
+			f, err := os.Create(stdoutFile)
 			if err == nil {
-				stdout = file
-				defer file.Close()
+				stdout = f
+				defer f.Close()
+			}
+		}
+
+		if stderrFile != "" {
+			f, err := os.Create(stderrFile)
+			if err == nil {
+				stderr = f
+				defer f.Close()
 			}
 		}
 
@@ -144,21 +164,18 @@ func main() {
 			if len(parts) < 2 {
 				continue
 			}
-
 			dir := parts[1]
 			if dir == "~" {
 				dir = os.Getenv("HOME")
 			}
-
 			if err := os.Chdir(dir); err != nil {
-				fmt.Fprintf(os.Stderr, "cd: %s: No such file or directory\n", parts[1])
+				fmt.Fprintf(stderr, "cd: %s: No such file or directory\n", parts[1])
 			}
 
 		case "type":
 			if len(parts) < 2 {
 				continue
 			}
-
 			target := parts[1]
 
 			if isBuiltin(target) {
@@ -176,17 +193,14 @@ func main() {
 		default:
 			path, err := exec.LookPath(cmdName)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: command not found\n", cmdName)
+				fmt.Fprintf(stderr, "%s: command not found\n", cmdName)
 				continue
 			}
 
 			cmd := exec.Command(path, parts[1:]...)
-
-			
 			cmd.Args[0] = cmdName
-
 			cmd.Stdout = stdout
-			cmd.Stderr = os.Stderr
+			cmd.Stderr = stderr
 
 			_ = cmd.Run()
 		}
