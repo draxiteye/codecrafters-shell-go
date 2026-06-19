@@ -10,7 +10,6 @@ import (
 func main() {
 reader := bufio.NewReader(os.Stdin)
 
-
 for {
 	fmt.Print("$ ")
 
@@ -24,6 +23,11 @@ for {
 
 	if command == "exit" {
 		break
+	}
+
+	if strings.HasPrefix(command, "echo ") {
+		fmt.Println(strings.TrimPrefix(command, "echo "))
+		continue
 	}
 
 	fmt.Println(command + ": command not found")
