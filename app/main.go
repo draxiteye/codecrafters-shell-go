@@ -75,7 +75,7 @@ func parseCommand(input string) []string {
 
 func isBuiltin(cmd string) bool {
 	switch cmd {
-	case "exit", "echo", "pwd", "cd", "type":
+	case "exit", "echo", "pwd", "cd", "type", "jobs":
 		return true
 	}
 	return false
@@ -224,6 +224,9 @@ func main() {
 			} else {
 				fmt.Fprintf(stdout, "%s is %s\n", target, path)
 			}
+
+		case "jobs":
+			continue
 
 		default:
 			path, err := exec.LookPath(cmdName)
