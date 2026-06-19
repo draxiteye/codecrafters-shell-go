@@ -12,29 +12,41 @@ func parseCommand(input string) []string {
 var args []string
 var current strings.Builder
 
+
 inSingleQuote := false
 inDoubleQuote := false
 
-for _, ch := range input {
+for i := 0; i < len(input); i++ {
+	ch := input[i]
+
+	// Backslash escaping outside quotes
+	if ch == '\\' && !inSingleQuote && !inDoubleQuote {
+		if i+1 < len(input) {
+			current.WriteByte(input[i+1])
+			i++
+		}
+		continue
+	}
+
 	switch ch {
 
 	case '\'':
 		if !inDoubleQuote {
 			inSingleQuote = !inSingleQuote
 		} else {
-			current.WriteRune(ch)
+			current.WriteByte(ch)
 		}
 
 	case '"':
 		if !inSingleQuote {
 			inDoubleQuote = !inDoubleQuote
 		} else {
-			current.WriteRune(ch)
+			current.WriteByte(ch)
 		}
 
 	case ' ', '\t':
 		if inSingleQuote || inDoubleQuote {
-			current.WriteRune(ch)
+			current.WriteByte(ch)
 		} else {
 			if current.Len() > 0 {
 				args = append(args, current.String())
@@ -43,7 +55,7 @@ for _, ch := range input {
 		}
 
 	default:
-		current.WriteRune(ch)
+		current.WriteByte(ch)
 	}
 }
 
@@ -53,11 +65,11 @@ if current.Len() > 0 {
 
 return args
 
+
 }
 
 func main() {
 reader := bufio.NewReader(os.Stdin)
-
 
 for {
 	fmt.Print("$ ")
