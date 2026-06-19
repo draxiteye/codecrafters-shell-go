@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"sort"
 	"strings"
 	"sync"
 )
@@ -177,31 +176,33 @@ func main() {
 				i++
 			}
 
-			s := make([]Job, len(jobsList))
-			copy(s, jobsList)
-
-			sort.Slice(s, func(i, j int) bool {
-				return s[i].id < s[j].id
-			})
-
-			for i := 0; i < len(s); i++ {
-				marker := " "
-				if len(s) > 0 && i == len(s)-1 {
-					marker = "+"
+			max1, max2 := -1, -1
+			for _, j := range jobsList {
+				if j.id > max1 {
+					max2 = max1
+					max1 = j.id
+				} else if j.id > max2 {
+					max2 = j.id
 				}
-				if len(s) > 1 && i == len(s)-2 {
+			}
+
+			for _, j := range jobsList {
+				marker := " "
+				if j.id == max1 {
+					marker = "+"
+				} else if j.id == max2 {
 					marker = "-"
 				}
 
-				cmdStr := s[i].command
-				if s[i].status == "Running" {
+				cmdStr := j.command
+				if j.status == "Running" {
 					cmdStr += " &"
 				}
 
 				fmt.Printf("[%d]%s  %-24s%s\n",
-					s[i].id,
+					j.id,
 					marker,
-					s[i].status,
+					j.status,
 					cmdStr,
 				)
 			}
