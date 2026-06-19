@@ -94,8 +94,8 @@ func isBuiltin(cmd string) bool {
 	return false
 }
 
-func marker(i int) string {
-	n := len(jobsList) - 1 - i
+func markerFor(i int, jobs []Job) string {
+	n := len(jobs) - 1 - i
 	if n == 0 {
 		return "+"
 	}
@@ -127,83 +127,13 @@ func main() {
 			continue
 		}
 
-		var stdoutFile, stderrFile string
-		stdoutAppend := false
-		stderrAppend := false
-
-		for i := 0; i < len(parts); i++ {
-			switch parts[i] {
-			case ">", "1>":
-				if i+1 < len(parts) {
-					stdoutFile = parts[i+1]
-					parts = append(parts[:i], parts[i+2:]...)
-					i--
-				}
-			case ">>", "1>>":
-				if i+1 < len(parts) {
-					stdoutFile = parts[i+1]
-					stdoutAppend = true
-					parts = append(parts[:i], parts[i+2:]...)
-					i--
-				}
-			case "2>":
-				if i+1 < len(parts) {
-					stderrFile = parts[i+1]
-					parts = append(parts[:i], parts[i+2:]...)
-					i--
-				}
-			case "2>>":
-				if i+1 < len(parts) {
-					stderrFile = parts[i+1]
-					stderrAppend = true
-					parts = append(parts[:i], parts[i+2:]...)
-					i--
-				}
-			}
-		}
-
 		background := false
-		if len(parts) > 0 && parts[len(parts)-1] == "&" {
+		if parts[len(parts)-1] == "&" {
 			background = true
 			parts = parts[:len(parts)-1]
 		}
 
-		if len(parts) == 0 {
-			continue
-		}
-
 		cmdName := parts[0]
-
-		var stdout = os.Stdout
-		var stderr = os.Stderr
-
-		if stdoutFile != "" {
-			var f *os.File
-			var err error
-			if stdoutAppend {
-				f, err = os.OpenFile(stdoutFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-			} else {
-				f, err = os.Create(stdoutFile)
-			}
-			if err == nil {
-				stdout = f
-				defer f.Close()
-			}
-		}
-
-		if stderrFile != "" {
-			var f *os.File
-			var err error
-			if stderrAppend {
-				f, err = os.OpenFile(stderrFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-			} else {
-				f, err = os.Create(stderrFile)
-			}
-			if err == nil {
-				stderr = f
-				defer f.Close()
-			}
-		}
 
 		switch cmdName {
 
@@ -211,11 +141,11 @@ func main() {
 			os.Exit(0)
 
 		case "echo":
-			fmt.Fprintln(stdout, strings.Join(parts[1:], " "))
+			fmt.Println(strings.Join(parts[1:], " "))
 
 		case "pwd":
 			dir, _ := os.Getwd()
-			fmt.Fprintln(stdout, dir)
+			fmt.Println(dir)
 
 		case "cd":
 			dir := parts[1]
@@ -223,24 +153,25 @@ func main() {
 				dir = os.Getenv("HOME")
 			}
 			if err := os.Chdir(dir); err != nil {
-				fmt.Fprintf(stderr, "cd: %s: No such file or directory\n", parts[1])
+				fmt.Printf("cd: %s: No such file or directory\n", parts[1])
 			}
 
 		case "type":
 			target := parts[1]
 			if isBuiltin(target) {
-				fmt.Fprintf(stdout, "%s is a shell builtin\n", target)
+				fmt.Printf("%s is a shell builtin\n", target)
 			} else {
 				path, err := exec.LookPath(target)
 				if err != nil {
-					fmt.Fprintf(stdout, "%s: not found\n", target)
+					fmt.Printf("%s: not found\n", target)
 				} else {
-					fmt.Fprintf(stdout, "%s is %s\n", target, path)
+					fmt.Printf("%s is %s\n", target, path)
 				}
 			}
 
 		case "jobs":
 			mu.Lock()
+
 			i := 0
 			for i < len(jobsList) {
 				j := &jobsList[i]
@@ -264,26 +195,27 @@ func main() {
 
 				fmt.Printf("[%d]%s  %-24s%s\n",
 					j.id,
-					marker(i),
+					markerFor(i, jobsList),
 					j.status,
 					cmdStr,
 				)
 
 				i++
 			}
+
 			mu.Unlock()
 
 		default:
 			path, err := exec.LookPath(cmdName)
 			if err != nil {
-				fmt.Fprintf(stderr, "%s: command not found\n", cmdName)
+				fmt.Printf("%s: command not found\n", cmdName)
 				continue
 			}
 
 			cmd := exec.Command(path, parts[1:]...)
 			cmd.Args[0] = cmdName
-			cmd.Stdout = stdout
-			cmd.Stderr = stderr
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stderr
 
 			if background {
 				jobCounter++
