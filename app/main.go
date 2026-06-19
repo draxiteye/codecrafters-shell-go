@@ -168,7 +168,6 @@ func main() {
 				}
 
 				if j.status == "Done" {
-					fmt.Printf("[%d]+  Done                    %s\n", j.id, j.command)
 					jobsList = append(jobsList[:i], jobsList[i+1:]...)
 					continue
 				}
