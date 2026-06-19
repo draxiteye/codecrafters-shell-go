@@ -19,8 +19,24 @@ inDoubleQuote := false
 for i := 0; i < len(input); i++ {
 	ch := input[i]
 
-	// Backslash escaping outside quotes
-	if ch == '\\' && !inSingleQuote && !inDoubleQuote {
+	// Backslash handling inside double quotes
+	if inDoubleQuote && ch == '\\' {
+		if i+1 < len(input) {
+			next := input[i+1]
+
+			if next == '"' || next == '\\' {
+				current.WriteByte(next)
+				i++
+				continue
+			}
+
+			current.WriteByte('\\')
+			continue
+		}
+	}
+
+	// Backslash handling outside quotes
+	if !inSingleQuote && !inDoubleQuote && ch == '\\' {
 		if i+1 < len(input) {
 			current.WriteByte(input[i+1])
 			i++
@@ -70,6 +86,7 @@ return args
 
 func main() {
 reader := bufio.NewReader(os.Stdin)
+
 
 for {
 	fmt.Print("$ ")
