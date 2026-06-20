@@ -14,12 +14,13 @@ type Job struct {
 	cmd     *exec.Cmd
 	command string
 	status  string
+	done    bool
 }
 
 var (
 	jobsList []Job
-	mu       sync.Mutex
 	jobID    int
+	mu       sync.Mutex
 )
 
 func parseCommand(input string) []string {
@@ -83,8 +84,8 @@ func parseCommand(input string) []string {
 	return args
 }
 
-func isBuiltin(cmd string) bool {
-	switch cmd {
+func isBuiltin(s string) bool {
+	switch s {
 	case "echo", "pwd", "cd", "type", "exit", "jobs":
 		return true
 	}
@@ -162,7 +163,7 @@ func main() {
 			for i := range jobsList {
 				j := &jobsList[i]
 
-				if j.status == "Running" && j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
+				if j.status == "Running" && j.done {
 					j.status = "Done"
 				}
 
@@ -176,7 +177,7 @@ func main() {
 				fmt.Printf("[%d]+  Done                    %s\n", j.id, j.command)
 			}
 
-			newJobs := make([]Job, 0, len(jobsList))
+			newList := make([]Job, 0, len(jobsList))
 			for i := range jobsList {
 				skip := false
 				for _, di := range doneIdx {
@@ -186,10 +187,10 @@ func main() {
 					}
 				}
 				if !skip {
-					newJobs = append(newJobs, jobsList[i])
+					newList = append(newList, jobsList[i])
 				}
 			}
-			jobsList = newJobs
+			jobsList = newList
 
 			max1, max2 := -1, -1
 			for _, j := range jobsList {
@@ -231,39 +232,45 @@ func main() {
 				continue
 			}
 
-			cmd := exec.Command(path, parts[1:]...)
-			cmd.Args[0] = cmdName
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-
 			if background {
 				jobID++
+
+				cmd := exec.Command(path, parts[1:]...)
+				cmd.Args[0] = cmdName
+				cmd.Stdout = os.Stdout
+				cmd.Stderr = os.Stderr
+
+				mu.Lock()
 
 				job := Job{
 					id:      jobID,
 					cmd:     cmd,
 					command: strings.Join(parts, " "),
 					status:  "Running",
+					done:    false,
 				}
 
-				mu.Lock()
 				jobsList = append(jobsList, job)
+				idx := len(jobsList) - 1
+
 				mu.Unlock()
 
-				fmt.Printf("[%d] %d\n", jobID, cmd.Process.Pid)
+				if err := cmd.Start(); err == nil {
+					fmt.Printf("[%d] %d\n", jobID, cmd.Process.Pid)
 
-				go func(c *exec.Cmd, idx int) {
-					_ = c.Wait()
-					mu.Lock()
-					if idx < len(jobsList) {
-						jobsList[idx].status = "Done"
-					}
-					mu.Unlock()
-				}(cmd, len(jobsList)-1)
-
-				cmd.Start()
+					go func(i int, c *exec.Cmd) {
+						_ = c.Wait()
+						mu.Lock()
+						jobsList[i].done = true
+						mu.Unlock()
+					}(idx, cmd)
+				}
 
 			} else {
+				cmd := exec.Command(path, parts[1:]...)
+				cmd.Args[0] = cmdName
+				cmd.Stdout = os.Stdout
+				cmd.Stderr = os.Stderr
 				_ = cmd.Run()
 			}
 		}
