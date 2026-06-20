@@ -19,6 +19,7 @@ type Job struct {
 var (
 	jobsList []Job
 	mu       sync.Mutex
+	jobID    int
 )
 
 func parseCommand(input string) []string {
@@ -31,14 +32,12 @@ func parseCommand(input string) []string {
 	for i := 0; i < len(input); i++ {
 		c := input[i]
 
-		if inDouble && c == '\\' {
-			if i+1 < len(input) {
-				n := input[i+1]
-				if n == '"' || n == '\\' {
-					cur.WriteByte(n)
-					i++
-					continue
-				}
+		if inDouble && c == '\\' && i+1 < len(input) {
+			n := input[i+1]
+			if n == '"' || n == '\\' {
+				cur.WriteByte(n)
+				i++
+				continue
 			}
 		}
 
@@ -84,8 +83,8 @@ func parseCommand(input string) []string {
 	return args
 }
 
-func isBuiltin(s string) bool {
-	switch s {
+func isBuiltin(cmd string) bool {
+	switch cmd {
 	case "echo", "pwd", "cd", "type", "exit", "jobs":
 		return true
 	}
@@ -94,7 +93,6 @@ func isBuiltin(s string) bool {
 
 func main() {
 	reader := bufio.NewReader(os.Stdin)
-	jobID := 0
 
 	for {
 		fmt.Print("$ ")
@@ -135,11 +133,11 @@ func main() {
 			fmt.Println(dir)
 
 		case "cd":
-			dir := parts[1]
-			if dir == "~" {
-				dir = os.Getenv("HOME")
+			target := parts[1]
+			if target == "~" {
+				target = os.Getenv("HOME")
 			}
-			if err := os.Chdir(dir); err != nil {
+			if err := os.Chdir(target); err != nil {
 				fmt.Printf("cd: %s: No such file or directory\n", parts[1])
 			}
 
@@ -159,8 +157,9 @@ func main() {
 		case "jobs":
 			mu.Lock()
 
-			i := 0
-			for i < len(jobsList) {
+			doneIdx := []int{}
+
+			for i := range jobsList {
 				j := &jobsList[i]
 
 				if j.status == "Running" && j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
@@ -168,13 +167,29 @@ func main() {
 				}
 
 				if j.status == "Done" {
-					fmt.Printf("[%d]+  Done                    %s\n", j.id, j.command)
-					jobsList = append(jobsList[:i], jobsList[i+1:]...)
-					continue
+					doneIdx = append(doneIdx, i)
 				}
-
-				i++
 			}
+
+			for _, i := range doneIdx {
+				j := jobsList[i]
+				fmt.Printf("[%d]+  Done                    %s\n", j.id, j.command)
+			}
+
+			newJobs := make([]Job, 0, len(jobsList))
+			for i := range jobsList {
+				skip := false
+				for _, di := range doneIdx {
+					if i == di {
+						skip = true
+						break
+					}
+				}
+				if !skip {
+					newJobs = append(newJobs, jobsList[i])
+				}
+			}
+			jobsList = newJobs
 
 			max1, max2 := -1, -1
 			for _, j := range jobsList {
@@ -233,19 +248,20 @@ func main() {
 
 				mu.Lock()
 				jobsList = append(jobsList, job)
-				idx := len(jobsList) - 1
 				mu.Unlock()
 
-				if err := cmd.Start(); err == nil {
-					fmt.Printf("[%d] %d\n", jobID, cmd.Process.Pid)
+				fmt.Printf("[%d] %d\n", jobID, cmd.Process.Pid)
 
-					go func(j *Job, c *exec.Cmd) {
-						_ = c.Wait()
-						mu.Lock()
-						j.status = "Done"
-						mu.Unlock()
-					}(&jobsList[idx], cmd)
-				}
+				go func(c *exec.Cmd, idx int) {
+					_ = c.Wait()
+					mu.Lock()
+					if idx < len(jobsList) {
+						jobsList[idx].status = "Done"
+					}
+					mu.Unlock()
+				}(cmd, len(jobsList)-1)
+
+				cmd.Start()
 
 			} else {
 				_ = cmd.Run()
