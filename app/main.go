@@ -166,63 +166,124 @@ func splitPipeline(parts []string) [][]string {
 	return segments
 }
 
-func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
-	n := len(segments)
-	cmds := make([]*exec.Cmd, n)
-	var readers []*os.File
-	var writers []*os.File
-
-	for i, seg := range segments {
-		if len(seg) == 0 {
-			continue
-		}
-		path, err := exec.LookPath(seg[0])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: command not found\n", seg[0])
+// runBuiltin executes a builtin command reading from in and writing to out.
+// Called in a goroutine for pipeline segments.
+func runBuiltin(args []string, in *os.File, out *os.File, errOut *os.File) {
+	switch args[0] {
+	case "echo":
+		fmt.Fprintln(out, strings.Join(args[1:], " "))
+	case "pwd":
+		dir, _ := os.Getwd()
+		fmt.Fprintln(out, dir)
+	case "type":
+		if len(args) < 2 {
 			return
 		}
-		cmd := exec.Command(path, seg[1:]...)
-		cmd.Args[0] = seg[0]
-		cmds[i] = cmd
+		target := args[1]
+		if isBuiltin(target) {
+			fmt.Fprintf(out, "%s is a shell builtin\n", target)
+		} else {
+			path, err := exec.LookPath(target)
+			if err != nil {
+				fmt.Fprintf(out, "%s: not found\n", target)
+			} else {
+				fmt.Fprintf(out, "%s is %s\n", target, path)
+			}
+		}
+	case "exit":
+		os.Exit(0)
 	}
+}
 
-	for i := 0; i < n-1; i++ {
+func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
+	n := len(segments)
+
+	// Create n-1 pipes connecting adjacent segments.
+	type pipePair struct{ r, w *os.File }
+	pipes := make([]pipePair, n-1)
+	for i := range pipes {
 		r, w, err := os.Pipe()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "pipe:", err)
 			return
 		}
-		writers = append(writers, w)
-		readers = append(readers, r)
-		cmds[i].Stdout = w
-		cmds[i+1].Stdin = r
+		pipes[i] = pipePair{r, w}
 	}
 
-	cmds[0].Stdin = os.Stdin
-	cmds[n-1].Stdout = finalStdout
-	cmds[n-1].Stderr = finalStderr
+	// stdin/stdout for each segment.
+	segIn := make([]*os.File, n)
+	segOut := make([]*os.File, n)
+	segIn[0] = os.Stdin
+	segOut[n-1] = finalStdout
 	for i := 0; i < n-1; i++ {
-		cmds[i].Stderr = os.Stderr
+		segOut[i] = pipes[i].w
+		segIn[i+1] = pipes[i].r
 	}
 
-	for _, cmd := range cmds {
-		if err := cmd.Start(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return
+	// Track external cmds so we can Wait on them.
+	cmds := make([]*exec.Cmd, n)
+
+	// Launch each segment.
+	var wg sync.WaitGroup
+	for i, seg := range segments {
+		if len(seg) == 0 {
+			continue
+		}
+		i, seg := i, seg // capture
+		in, out := segIn[i], segOut[i]
+
+		if isBuiltin(seg[0]) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				runBuiltin(seg, in, out, finalStderr)
+				// Close the write end so the next command sees EOF.
+				if out != finalStdout {
+					out.Close()
+				}
+			}()
+		} else {
+			path, err := exec.LookPath(seg[0])
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: command not found\n", seg[0])
+				// Close our write end so downstream doesn't hang.
+				if out != finalStdout {
+					out.Close()
+				}
+				continue
+			}
+			cmd := exec.Command(path, seg[1:]...)
+			cmd.Args[0] = seg[0]
+			cmd.Stdin = in
+			cmd.Stdout = out
+			cmd.Stderr = finalStderr
+			cmds[i] = cmd
+			if err := cmd.Start(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				if out != finalStdout {
+					out.Close()
+				}
+			}
 		}
 	}
 
-	for _, w := range writers {
-		w.Close()
-	}
-	for _, r := range readers {
-		r.Close()
+	// Close all pipe ends in the parent so processes/goroutines see EOF.
+	for _, p := range pipes {
+		p.w.Close()
+		p.r.Close()
 	}
 
+	// Wait for goroutines (builtin segments).
+	wg.Wait()
+
+	// Wait for external commands.
 	for _, cmd := range cmds {
-		cmd.Wait()
+		if cmd != nil {
+			cmd.Wait()
+		}
 	}
 }
+
 
 func main() {
 	reader := bufio.NewReader(os.Stdin)
