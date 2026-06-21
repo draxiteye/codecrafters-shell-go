@@ -95,8 +95,6 @@ func isBuiltin(cmd string) bool {
 	return false
 }
 
-// checkExited does a non-blocking waitpid on a single job and marks it Done if
-// the process has exited. Caller must hold mu.
 func checkExited(j *Job) {
 	if j.status != "Running" || j.cmd.Process == nil {
 		return
@@ -119,8 +117,6 @@ func marker(n, i int) string {
 	}
 }
 
-// reapJobs is called before each prompt. It checks all jobs, prints Done lines
-// for completed ones, and removes them from the table.
 func reapJobs() {
 	mu.Lock()
 	defer mu.Unlock()
@@ -155,8 +151,6 @@ func nextJobID() int {
 	return max + 1
 }
 
-// splitPipeline splits a token list on bare "|" tokens, returning the segments.
-// A single segment means no pipe.
 func splitPipeline(parts []string) [][]string {
 	var segments [][]string
 	var cur []string
@@ -172,15 +166,11 @@ func splitPipeline(parts []string) [][]string {
 	return segments
 }
 
-// runPipeline executes two or more commands connected by pipes, foreground only.
-// stdout/stderr redirection on the last segment is honoured.
 func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
 	n := len(segments)
 	cmds := make([]*exec.Cmd, n)
-	pipes := make([]*os.File, n-1) // write ends; read end passed to next cmd
-
-	// Build read ends so we can close them in the parent after Start.
 	var readers []*os.File
+	var writers []*os.File
 
 	for i, seg := range segments {
 		if len(seg) == 0 {
@@ -196,29 +186,25 @@ func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
 		cmds[i] = cmd
 	}
 
-	// Wire up pipes between adjacent commands.
 	for i := 0; i < n-1; i++ {
 		r, w, err := os.Pipe()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "pipe:", err)
 			return
 		}
-		pipes[i] = w
+		writers = append(writers, w)
 		readers = append(readers, r)
 		cmds[i].Stdout = w
 		cmds[i+1].Stdin = r
 	}
 
-	// First command reads from shell stdin; last writes to final stdout/stderr.
 	cmds[0].Stdin = os.Stdin
 	cmds[n-1].Stdout = finalStdout
 	cmds[n-1].Stderr = finalStderr
-	// Middle commands inherit stderr.
 	for i := 0; i < n-1; i++ {
 		cmds[i].Stderr = os.Stderr
 	}
 
-	// Start all commands.
 	for _, cmd := range cmds {
 		if err := cmd.Start(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -226,21 +212,19 @@ func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
 		}
 	}
 
-	// Close write ends and read ends in the parent so EOF propagates correctly.
-	for _, w := range pipes {
+	for _, w := range writers {
 		w.Close()
 	}
 	for _, r := range readers {
 		r.Close()
 	}
 
-	// Wait for all commands to finish.
 	for _, cmd := range cmds {
 		cmd.Wait()
 	}
 }
 
-
+func main() {
 	reader := bufio.NewReader(os.Stdin)
 
 	for {
@@ -307,7 +291,6 @@ func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
 			continue
 		}
 
-		// Pipeline detection: if any token is "|", run as pipeline.
 		segments := splitPipeline(parts)
 		if len(segments) > 1 {
 			var fout, ferr *os.File = os.Stdout, os.Stderr
@@ -408,13 +391,9 @@ func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
 
 		case "jobs":
 			mu.Lock()
-			// Update statuses with non-blocking waitpid.
 			for i := range jobsList {
 				checkExited(&jobsList[i])
 			}
-
-			// Print all jobs in order (Running and Done mixed by position),
-			// markers based on the full current list. Collect survivors.
 			n := len(jobsList)
 			var surviving []Job
 			for i := 0; i < n; i++ {
