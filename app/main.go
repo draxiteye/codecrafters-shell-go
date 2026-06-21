@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 type Job struct {
@@ -94,40 +95,46 @@ func isBuiltin(cmd string) bool {
 	return false
 }
 
-// reapJobs checks all background jobs for completion, prints a "Done" line
-// for each finished job, removes them from the table, and recalculates markers.
-// Caller must NOT hold mu — this function acquires it internally.
+// checkExited does a non-blocking waitpid on a single job and marks it Done if
+// the process has exited. Caller must hold mu.
+func checkExited(j *Job) {
+	if j.status != "Running" || j.cmd.Process == nil {
+		return
+	}
+	var ws syscall.WaitStatus
+	pid, err := syscall.Wait4(j.cmd.Process.Pid, &ws, syscall.WNOHANG, nil)
+	if err == nil && pid == j.cmd.Process.Pid && (ws.Exited() || ws.Signaled()) {
+		j.status = "Done"
+	}
+}
+
+func marker(n, i int) string {
+	switch n - 1 - i {
+	case 0:
+		return "+"
+	case 1:
+		return "-"
+	default:
+		return " "
+	}
+}
+
+// reapJobs is called before each prompt. It checks all jobs, prints Done lines
+// for completed ones, and removes them from the table.
 func reapJobs() {
 	mu.Lock()
 	defer mu.Unlock()
 
-	// Update statuses.
 	for i := range jobsList {
-		j := &jobsList[i]
-		if j.status == "Running" {
-			if j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
-				j.status = "Done"
-			}
-		}
+		checkExited(&jobsList[i])
 	}
 
-	// Print Done jobs (with markers from the current full list) and rebuild.
 	n := len(jobsList)
 	var surviving []Job
 	for i := 0; i < n; i++ {
 		j := jobsList[i]
-		dist := n - 1 - i
-		var m string
-		switch dist {
-		case 0:
-			m = "+"
-		case 1:
-			m = "-"
-		default:
-			m = " "
-		}
 		if j.status == "Done" {
-			fmt.Printf("[%d]%s  Done                    %s\n", j.id, m, j.command)
+			fmt.Printf("[%d]%s  Done                    %s\n", j.id, marker(n, i), j.command)
 		} else {
 			surviving = append(surviving, j)
 		}
@@ -271,26 +278,27 @@ func main() {
 			}
 
 		case "jobs":
-			// Reap any newly completed jobs first (prints their Done lines).
-			reapJobs()
-
-			// Now display the remaining running jobs with fresh markers.
 			mu.Lock()
+			// Update statuses with non-blocking waitpid.
+			for i := range jobsList {
+				checkExited(&jobsList[i])
+			}
+
+			// Print all jobs in order (Running and Done mixed by position),
+			// markers based on the full current list. Collect survivors.
 			n := len(jobsList)
+			var surviving []Job
 			for i := 0; i < n; i++ {
 				j := jobsList[i]
-				dist := n - 1 - i
-				var m string
-				switch dist {
-				case 0:
-					m = "+"
-				case 1:
-					m = "-"
-				default:
-					m = " "
+				m := marker(n, i)
+				if j.status == "Done" {
+					fmt.Printf("[%d]%s  Done                    %s\n", j.id, m, j.command)
+				} else {
+					fmt.Printf("[%d]%s  %-24s%s\n", j.id, m, j.status, j.command+" &")
+					surviving = append(surviving, j)
 				}
-				fmt.Printf("[%d]%s  %-24s%s\n", j.id, m, j.status, j.command+" &")
 			}
+			jobsList = surviving
 			mu.Unlock()
 
 		default:
@@ -317,18 +325,10 @@ func main() {
 
 				mu.Lock()
 				jobsList = append(jobsList, job)
-				idx := len(jobsList) - 1
 				mu.Unlock()
 
 				if err := cmd.Start(); err == nil {
 					fmt.Printf("[%d] %d\n", jobCounter, cmd.Process.Pid)
-
-					go func(j *Job, c *exec.Cmd) {
-						_ = c.Wait()
-						mu.Lock()
-						j.status = "Done"
-						mu.Unlock()
-					}(&jobsList[idx], cmd)
 				}
 
 			} else {
