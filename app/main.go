@@ -12,7 +12,6 @@ import (
 type Job struct {
 	id        int
 	cmd       string
-	process   *os.Process
 	status    string
 	doneShown bool
 }
@@ -40,6 +39,8 @@ func main() {
 		}
 
 		if input == "jobs" {
+
+			reapBackgroundJobs()
 
 			max1 := -1
 			max2 := -1
@@ -145,17 +146,15 @@ func reapBackgroundJobs() {
 			nil,
 		)
 
-		if err != nil {
+		if pid <= 0 {
 			break
 		}
 
-		if pid == 0 {
-			break
-		}
-
-		if job, ok := backgroundJobs[pid]; ok {
-			job.status = "Done"
-			backgroundJobs[pid] = job
+		if err == nil {
+			if job, ok := backgroundJobs[pid]; ok {
+				job.status = "Done"
+				backgroundJobs[pid] = job
+			}
 		}
 	}
 }
@@ -187,7 +186,6 @@ func executeCommand(
 		backgroundJobs[pid] = Job{
 			id:        jobCounter,
 			cmd:       originalInput,
-			process:   cmd.Process,
 			status:    "Running",
 			doneShown: false,
 		}
