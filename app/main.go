@@ -10,9 +10,10 @@ import (
 )
 
 type Job struct {
-	id     int
-	cmd    string
-	status string
+	id        int
+	cmd       string
+	status    string
+	doneShown bool
 }
 
 var backgroundJobs = make(map[int]Job)
@@ -36,35 +37,81 @@ func main() {
 		}
 
 		if input == "jobs" {
+
+			max1 := -1
+			max2 := -1
+
+			for _, job := range backgroundJobs {
+				if job.id > max1 {
+					max2 = max1
+					max1 = job.id
+				} else if job.id > max2 {
+					max2 = job.id
+				}
+			}
+
+			var removePids []int
+
 			for i := 1; i <= jobCounter; i++ {
-				var targetPid int
-				var targetJob Job
+
+				var pid int
+				var job Job
 				found := false
 
-				for pid, job := range backgroundJobs {
-					if job.id == i {
-						targetPid = pid
-						targetJob = job
+				for p, j := range backgroundJobs {
+					if j.id == i {
+						pid = p
+						job = j
 						found = true
 						break
 					}
 				}
 
-				if found {
-					if targetJob.status == "Done" {
-						cleanCmd := strings.TrimSpace(strings.TrimSuffix(targetJob.cmd, "&"))
-						fmt.Printf("[%d]-  Done                 %s\n", targetJob.id, cleanCmd)
-						delete(backgroundJobs, targetPid)
+				if !found {
+					continue
+				}
+
+				marker := " "
+
+				if job.id == max1 {
+					marker = "+"
+				} else if job.id == max2 {
+					marker = "-"
+				}
+
+				if job.status == "Done" {
+
+					cleanCmd := strings.TrimSpace(
+						strings.TrimSuffix(job.cmd, "&"),
+					)
+
+					fmt.Printf("[%d]%s  Done                    %s\n",
+						job.id, marker, cleanCmd)
+
+					if job.doneShown {
+						removePids = append(removePids, pid)
 					} else {
-						fmt.Printf("[%d]   Running                 %s\n", targetJob.id, targetJob.cmd)
+						job.doneShown = true
+						backgroundJobs[pid] = job
 					}
+
+				} else {
+
+					fmt.Printf("[%d]%s  Running                 %s\n",
+						job.id, marker, job.cmd)
 				}
 			}
+
+			for _, pid := range removePids {
+				delete(backgroundJobs, pid)
+			}
+
 			continue
 		}
 
 		isBackground := false
 		originalInput := input
+
 		if strings.HasSuffix(input, "&") {
 			isBackground = true
 			input = strings.TrimSpace(strings.TrimSuffix(input, "&"))
@@ -75,6 +122,7 @@ func main() {
 		}
 
 		args := strings.Fields(input)
+
 		if len(args) > 0 {
 			executeCommand(args[0], args[1:], isBackground, originalInput)
 		}
@@ -84,7 +132,13 @@ func main() {
 func reapBackgroundJobs() {
 	for {
 		var waitStatus syscall.WaitStatus
-		pid, err := syscall.Wait4(-1, &waitStatus, syscall.WNOHANG, nil)
+
+		pid, err := syscall.Wait4(
+			-1,
+			&waitStatus,
+			syscall.WNOHANG,
+			nil,
+		)
 
 		if pid <= 0 || err != nil {
 			break
@@ -97,25 +151,45 @@ func reapBackgroundJobs() {
 	}
 }
 
-func executeCommand(command string, args []string, isBackground bool, originalInput string) {
+func executeCommand(
+	command string,
+	args []string,
+	isBackground bool,
+	originalInput string,
+) {
 	cmd := exec.Command(command, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
 
 	if isBackground {
+
 		err := cmd.Start()
+
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: command not found\n", command)
+			fmt.Fprintf(
+				os.Stderr,
+				"%s: command not found\n",
+				command,
+			)
 			return
 		}
-		
+
 		jobCounter++
+
 		pid := cmd.Process.Pid
-		backgroundJobs[pid] = Job{id: jobCounter, cmd: originalInput, status: "Running"}
+
+		backgroundJobs[pid] = Job{
+			id:        jobCounter,
+			cmd:       originalInput,
+			status:    "Running",
+			doneShown: false,
+		}
 
 		fmt.Printf("[%d] %d\n", jobCounter, pid)
+
 	} else {
-		_ = cmd.Run() 
+
+		_ = cmd.Run()
 	}
 }
