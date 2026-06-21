@@ -7,437 +7,291 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
-	"time"
+	"syscall"
 )
-
-// ── Job tracking ─────────────────────────────────────────────────────────────
 
 type Job struct {
-	ID     int
-	PID    int
-	Cmd    string
-	done   chan struct{}
-	Output []byte
-	mu     sync.Mutex
+	ID        int
+	PID       int
+	Command   string
+	Status    string
+	DoneShown bool
 }
 
-var (
-	jobs   []*Job
-	jobsMu sync.Mutex
-	nextID = 1
-)
+var jobs []Job
+var nextJobID = 1
 
-func addJob(pid int, cmd string) *Job {
-	jobsMu.Lock()
-	defer jobsMu.Unlock()
-	j := &Job{ID: nextID, PID: pid, Cmd: cmd, done: make(chan struct{})}
-	nextID++
-	jobs = append(jobs, j)
-	return j
-}
-
-func printAndClearDoneJobs() {
-	jobsMu.Lock()
-	defer jobsMu.Unlock()
-	remaining := jobs[:0]
-	for _, j := range jobs {
-		select {
-		case <-j.done:
-			// finished - print output then Done notification
-			j.mu.Lock()
-			if len(j.Output) > 0 {
-				fmt.Printf("%s", j.Output)
-			}
-			j.mu.Unlock()
-			fmt.Printf("[%d]+  Done                    %s\n", j.ID, j.Cmd)
-			// do NOT add to remaining - job is fully reaped
-		default:
-			remaining = append(remaining, j)
-		}
-	}
-	jobs = remaining
-}
-
-// ── Quoting / tokeniser ──────────────────────────────────────────────────────
-
-func parseTokens(line string) ([]string, error) {
-	var tokens []string
+func parseLine(s string) []string {
+	var args []string
 	var cur strings.Builder
-	i := 0
-	for i < len(line) {
-		ch := line[i]
-		switch {
-		case ch == ' ' || ch == '\t':
-			if cur.Len() > 0 {
-				tokens = append(tokens, cur.String())
-				cur.Reset()
-			}
-			i++
-		case ch == '\'':
-			i++
-			for i < len(line) && line[i] != '\'' {
-				cur.WriteByte(line[i])
-				i++
-			}
-			if i >= len(line) {
-				return nil, fmt.Errorf("unclosed single quote")
-			}
-			i++
-		case ch == '"':
-			i++
-			for i < len(line) && line[i] != '"' {
-				if line[i] == '\\' && i+1 < len(line) {
-					next := line[i+1]
-					if next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n' {
-						i++
-					}
-				}
-				cur.WriteByte(line[i])
-				i++
-			}
-			if i >= len(line) {
-				return nil, fmt.Errorf("unclosed double quote")
-			}
-			i++
-		case ch == '\\':
-			if i+1 < len(line) {
-				i++
-				cur.WriteByte(line[i])
-				i++
+	inSingle := false
+	inDouble := false
+
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
 			} else {
+				cur.WriteByte(ch)
+			}
+			continue
+		}
+
+		if inDouble {
+			if ch == '"' {
+				inDouble = false
+				continue
+			}
+			if ch == '\\' && i+1 < len(s) {
+				n := s[i+1]
+				if n == '"' || n == '\\' || n == '$' || n == '`' {
+					cur.WriteByte(n)
+					i++
+					continue
+				}
+			}
+			cur.WriteByte(ch)
+			continue
+		}
+
+		switch ch {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '\\':
+			if i+1 < len(s) {
+				cur.WriteByte(s[i+1])
 				i++
+			}
+		case ' ', '\t':
+			if cur.Len() > 0 {
+				args = append(args, cur.String())
+				cur.Reset()
 			}
 		default:
 			cur.WriteByte(ch)
-			i++
 		}
 	}
+
 	if cur.Len() > 0 {
-		tokens = append(tokens, cur.String())
+		args = append(args, cur.String())
 	}
-	return tokens, nil
+	return args
 }
 
-// ── Redirection parser ────────────────────────────────────────────────────────
-
-type redirect struct {
-	fd     int
-	append bool
-	path   string
-}
-
-func parseRedirects(tokens []string) (args []string, redirs []redirect, bg bool) {
-	i := 0
-	for i < len(tokens) {
-		t := tokens[i]
-		if t == "&" {
-			bg = true
-			i++
-			continue
-		}
-		fd := 1
-		app := false
-		rest := ""
-		matched := true
-		switch {
-		case t == ">" || t == "1>":
-			fd, app = 1, false
-		case t == ">>" || t == "1>>":
-			fd, app = 1, true
-		case t == "2>":
-			fd, app = 2, false
-		case t == "2>>":
-			fd, app = 2, true
-		case strings.HasPrefix(t, "1>>"):
-			fd, app, rest = 1, true, t[3:]
-		case strings.HasPrefix(t, "2>>"):
-			fd, app, rest = 2, true, t[3:]
-		case strings.HasPrefix(t, ">>"):
-			fd, app, rest = 1, true, t[2:]
-		case strings.HasPrefix(t, "1>"):
-			fd, app, rest = 1, false, t[2:]
-		case strings.HasPrefix(t, "2>"):
-			fd, app, rest = 2, false, t[2:]
-		case strings.HasPrefix(t, ">"):
-			fd, app, rest = 1, false, t[1:]
-		default:
-			matched = false
-		}
-		if !matched {
-			args = append(args, t)
-			i++
-			continue
-		}
-		var path string
-		if rest != "" {
-			path = rest
-		} else {
-			i++
-			if i >= len(tokens) {
-				fmt.Fprintln(os.Stderr, "syntax error: expected filename after redirect")
-				return
-			}
-			path = tokens[i]
-		}
-		redirs = append(redirs, redirect{fd: fd, append: app, path: path})
-		i++
-	}
-	return
-}
-
-// ── PATH lookup ───────────────────────────────────────────────────────────────
-
-func lookupPath(name string) string {
-	pathEnv := os.Getenv("PATH")
-	for _, dir := range strings.Split(pathEnv, ":") {
-		full := filepath.Join(dir, name)
-		if info, err := os.Stat(full); err == nil && !info.IsDir() {
-			return full
-		}
-	}
-	return ""
-}
-
-// ── Built-ins ─────────────────────────────────────────────────────────────────
-
-var builtins = map[string]bool{
-	"exit": true, "echo": true, "type": true,
-	"pwd": true, "cd": true, "jobs": true,
-}
-
-func runBuiltin(name string, args []string, stdout, stderr io.Writer) {
-	switch name {
-	case "exit":
-		code := 0
-		if len(args) > 0 {
-			if n, err := strconv.Atoi(args[0]); err == nil {
-				code = n
-			}
-		}
-		os.Exit(code)
-
-	case "echo":
-		fmt.Fprintln(stdout, strings.Join(args, " "))
-
-	case "type":
-		for _, arg := range args {
-			if builtins[arg] {
-				fmt.Fprintf(stdout, "%s is a shell builtin\n", arg)
-			} else if p := lookupPath(arg); p != "" {
-				fmt.Fprintf(stdout, "%s is %s\n", arg, p)
-			} else {
-				fmt.Fprintf(stderr, "%s: not found\n", arg)
-			}
-		}
-
-	case "pwd":
-		wd, err := os.Getwd()
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-		} else {
-			fmt.Fprintln(stdout, wd)
-		}
-
-	case "cd":
-		target := os.Getenv("HOME")
-		if len(args) > 0 {
-			target = args[0]
-		}
-		if target == "~" {
-			target = os.Getenv("HOME")
-		} else if strings.HasPrefix(target, "~/") {
-			target = filepath.Join(os.Getenv("HOME"), target[2:])
-		}
-		if err := os.Chdir(target); err != nil {
-			fmt.Fprintf(stderr, "cd: %s: No such file or directory\n", target)
-		}
-
-	case "jobs":
-		jobsMu.Lock()
-		defer jobsMu.Unlock()
-		for _, j := range jobs {
-			select {
-			case <-j.done:
-				// Already done - will be reaped at next prompt; show as Done
-				fmt.Fprintf(stdout, "[%d]   Done                    %s\n", j.ID, j.Cmd)
-			default:
-				fmt.Fprintf(stdout, "[%d]   Running                 %s\n", j.ID, j.Cmd)
-			}
-		}
-	}
-}
-
-// ── Apply redirections ────────────────────────────────────────────────────────
-
-func openRedirect(r redirect) (*os.File, error) {
-	flags := os.O_WRONLY | os.O_CREATE
-	if r.append {
-		flags |= os.O_APPEND
-	} else {
-		flags |= os.O_TRUNC
-	}
-	return os.OpenFile(r.path, flags, 0644)
-}
-
-// ── Execute a command ─────────────────────────────────────────────────────────
-
-func execute(tokens []string) {
-	if len(tokens) == 0 {
-		return
-	}
-
-	args, redirs, bg := parseRedirects(tokens)
-	if len(args) == 0 {
-		return
-	}
-
-	name := args[0]
-	rest := args[1:]
-
-	var stdoutWriter io.Writer = os.Stdout
-	var stderrWriter io.Writer = os.Stderr
-
-	var openFiles []*os.File
-	defer func() {
-		for _, f := range openFiles {
-			f.Close()
-		}
-	}()
-
-	for _, r := range redirs {
-		f, err := openRedirect(r)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return
-		}
-		openFiles = append(openFiles, f)
-		if r.fd == 1 {
-			stdoutWriter = f
-		} else {
-			stderrWriter = f
-		}
-	}
-
-	if builtins[name] {
-		if !bg {
-			runBuiltin(name, rest, stdoutWriter, stderrWriter)
-			return
-		}
-		// Run builtin in background via goroutine
-		pr, pw, err := os.Pipe()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return
-		}
-		job := addJob(os.Getpid(), strings.Join(args, " ")+" &")
-		fmt.Printf("[%d] %d\n", job.ID, os.Getpid())
-		go func() {
-			runBuiltin(name, rest, pw, pw)
-			pw.Close()
-			out, _ := io.ReadAll(pr)
-			pr.Close()
-			job.mu.Lock()
-			job.Output = out
-			job.mu.Unlock()
-			close(job.done)
-		}()
-		return
-	}
-
-	path := lookupPath(name)
-	if path == "" {
-		if _, err := os.Stat(name); err == nil {
-			path = name
-		} else {
-			fmt.Fprintf(os.Stderr, "%s: command not found\n", name)
-			return
-		}
-	}
-
-	cmd := exec.Command(path, rest...)
-
-	if bg {
-		pr, pw, err := os.Pipe()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return
-		}
-		cmd.Stdout = pw
-		cmd.Stderr = pw
-		if err := cmd.Start(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			pw.Close()
-			pr.Close()
-			return
-		}
-		pw.Close()
-		job := addJob(cmd.Process.Pid, strings.Join(args, " ")+" &")
-		fmt.Printf("[%d] %d\n", job.ID, cmd.Process.Pid)
-		go func() {
-			out, _ := io.ReadAll(pr)
-			pr.Close()
-			cmd.Wait()
-			job.mu.Lock()
-			job.Output = out
-			job.mu.Unlock()
-			close(job.done) // signal completion
-		}()
-		return
-	}
-
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = stdoutWriter
-	cmd.Stderr = stderrWriter
-	cmd.Run()
-}
-
-// ── TTY detection ─────────────────────────────────────────────────────────────
-
-func isatty(f *os.File) bool {
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
-}
-
-// ── REPL ──────────────────────────────────────────────────────────────────────
-
-func main() {
-	interactive := isatty(os.Stdin)
-	scanner := bufio.NewScanner(os.Stdin)
-
+func reapJobs() {
 	for {
-		printAndClearDoneJobs()
-
-		if interactive {
-			fmt.Fprint(os.Stderr, "$ ")
-		}
-
-		if !scanner.Scan() {
-			// On EOF: wait briefly for any fast background jobs to finish
-			time.Sleep(100 * time.Millisecond)
-			printAndClearDoneJobs()
+		var st syscall.WaitStatus
+		pid, _ := syscall.Wait4(-1, &st, syscall.WNOHANG, nil)
+		if pid <= 0 {
 			break
 		}
-		line := scanner.Text()
+		for i := range jobs {
+			if jobs[i].PID == pid {
+				jobs[i].Status = "Done"
+			}
+		}
+	}
+}
+
+func main() {
+	r := bufio.NewReader(os.Stdin)
+
+	for {
+		reapJobs()
+		fmt.Print("$ ")
+
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 
-		tokens, err := parseTokens(line)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			continue
-		}
-		if len(tokens) == 0 {
+		if line == "jobs" {
+			showJobs()
 			continue
 		}
 
-		execute(tokens)
+		bg := false
+		if strings.HasSuffix(line, "&") {
+			bg = true
+			line = strings.TrimSpace(strings.TrimSuffix(line, "&"))
+		}
+
+		args := parseLine(line)
+		if len(args) == 0 {
+			continue
+		}
+
+		runCommand(args, bg, line)
+	}
+}
+
+func showJobs() {
+	active := []int{}
+	for i := range jobs {
+		if !(jobs[i].Status == "Done" && jobs[i].DoneShown) {
+			active = append(active, i)
+		}
+	}
+
+	max1, max2 := -1, -1
+	for _, idx := range active {
+		id := jobs[idx].ID
+		if id > max1 {
+			max2 = max1
+			max1 = id
+		} else if id > max2 {
+			max2 = id
+		}
+	}
+
+	var remove []int
+
+	for _, idx := range active {
+		j := &jobs[idx]
+
+		marker := " "
+		if j.ID == max1 {
+			marker = "+"
+		} else if j.ID == max2 {
+			marker = "-"
+		}
+
+		cmd := strings.TrimSpace(strings.TrimSuffix(j.Command, "&"))
+
+		fmt.Printf("[%d]%s  %-22s %s\n", j.ID, marker, j.Status, cmd)
+
+		if j.Status == "Done" {
+			if j.DoneShown {
+				remove = append(remove, idx)
+			} else {
+				j.DoneShown = true
+			}
+		}
+	}
+
+	for i := len(remove) - 1; i >= 0; i-- {
+		idx := remove[i]
+		jobs = append(jobs[:idx], jobs[idx+1:]...)
+	}
+}
+
+func runCommand(args []string, bg bool, original string) {
+	switch args[0] {
+	case "exit":
+		os.Exit(0)
+
+	case "echo":
+		fmt.Println(strings.Join(args[1:], " "))
+		return
+
+	case "pwd":
+		wd, _ := os.Getwd()
+		fmt.Println(wd)
+		return
+
+	case "cd":
+		if len(args) < 2 {
+			return
+		}
+		target := args[1]
+		if target == "~" {
+			target = os.Getenv("HOME")
+		}
+		if err := os.Chdir(target); err != nil {
+			fmt.Printf("cd: %s: No such file or directory\n", args[1])
+		}
+		return
+
+	case "type":
+		if len(args) < 2 {
+			return
+		}
+		t := args[1]
+		switch t {
+		case "echo", "exit", "type", "pwd", "cd", "jobs":
+			fmt.Printf("%s is a shell builtin\n", t)
+		default:
+			if p, err := exec.LookPath(t); err == nil {
+				fmt.Printf("%s is %s\n", t, p)
+			} else {
+				fmt.Printf("%s: not found\n", t)
+			}
+		}
+		return
+	}
+
+	var stdout io.Writer = os.Stdout
+	var stderr io.Writer = os.Stderr
+
+	clean := []string{}
+	for i := 0; i < len(args); i++ {
+		if i+1 < len(args) {
+			switch args[i] {
+			case ">", "1>":
+				f, _ := os.Create(args[i+1])
+				stdout = f
+				i++
+				continue
+			case ">>", "1>>":
+				f, _ := os.OpenFile(args[i+1], os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+				stdout = f
+				i++
+				continue
+			case "2>":
+				f, _ := os.Create(args[i+1])
+				stderr = f
+				i++
+				continue
+			case "2>>":
+				f, _ := os.OpenFile(args[i+1], os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+				stderr = f
+				i++
+				continue
+			}
+		}
+		clean = append(clean, args[i])
+	}
+
+	cmd := exec.Command(clean[0], clean[1:]...)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.Stdin = os.Stdin
+
+	if bg {
+		if err := cmd.Start(); err != nil {
+			fmt.Printf("%s: command not found\n", clean[0])
+			return
+		}
+
+		jobs = append(jobs, Job{
+			ID:      nextJobID,
+			PID:     cmd.Process.Pid,
+			Command: original + " &",
+			Status:  "Running",
+		})
+
+		fmt.Printf("[%d] %d\n", nextJobID, cmd.Process.Pid)
+		nextJobID++
+		return
+	}
+
+	err := cmd.Run()
+	if err != nil {
+		if _, ok := err.(*exec.ExitError); ok {
+			return
+		}
+		if _, e := exec.LookPath(filepath.Base(clean[0])); e != nil {
+			fmt.Printf("%s: command not found\n", clean[0])
+		}
 	}
 }
