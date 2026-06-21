@@ -267,21 +267,26 @@ func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
 		}
 	}
 
-	// Close all pipe ends in the parent so processes/goroutines see EOF.
+	// Close all pipe ends in the parent immediately after all processes/goroutines
+	// are launched, so EOF propagates correctly through the chain.
 	for _, p := range pipes {
 		p.w.Close()
 		p.r.Close()
 	}
 
-	// Wait for goroutines (builtin segments).
-	wg.Wait()
-
-	// Wait for external commands.
+	// Wait for external commands concurrently with builtin goroutines to avoid
+	// deadlock when a builtin is mid-pipeline and a buffer fills up.
 	for _, cmd := range cmds {
 		if cmd != nil {
-			cmd.Wait()
+			cmd := cmd
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cmd.Wait()
+			}()
 		}
 	}
+	wg.Wait()
 }
 
 
