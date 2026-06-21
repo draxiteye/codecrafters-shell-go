@@ -42,10 +42,18 @@ func main() {
 
 			reapBackgroundJobs()
 
+			activeJobs := make(map[int]Job)
+
+			for pid, job := range backgroundJobs {
+				if !(job.status == "Done" && job.doneShown) {
+					activeJobs[pid] = job
+				}
+			}
+
 			max1 := -1
 			max2 := -1
 
-			for _, job := range backgroundJobs {
+			for _, job := range activeJobs {
 				if job.id > max1 {
 					max2 = max1
 					max1 = job.id
@@ -62,7 +70,7 @@ func main() {
 				var job Job
 				found := false
 
-				for p, j := range backgroundJobs {
+				for p, j := range activeJobs {
 					if j.id == i {
 						pid = p
 						job = j
@@ -101,7 +109,7 @@ func main() {
 
 				} else {
 
-					fmt.Printf("[%d]%s  Running              %s\n",
+					fmt.Printf("[%d]%s  Running                 %s\n",
 						job.id, marker, job.cmd)
 				}
 			}
@@ -194,5 +202,8 @@ func executeCommand(
 		return
 	}
 
-	_ = cmd.Run()
+	err := cmd.Run()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: command not found\n", command)
+	}
 }
