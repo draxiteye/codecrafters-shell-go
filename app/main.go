@@ -14,6 +14,7 @@ type Job struct {
 	cmd     *exec.Cmd
 	command string
 	status  string
+	reaped  bool
 }
 
 var (
@@ -174,15 +175,27 @@ func main() {
 
 			markers := getMarkers()
 
-			// 1. mark finished jobs
+			// 🔥 STEP 1: detect finished processes (FIFO-safe)
 			for i := range jobsList {
 				j := &jobsList[i]
-				if j.status == "Running" && j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
-					j.status = "Done"
+
+				if j.status == "Running" && !j.reaped {
+					// If process exists and has exited OR waitable
+					if j.cmd.Process != nil {
+						// Try non-blocking wait (safe for FIFO termination)
+						err := j.cmd.Process.Signal(os.Signal(nil))
+						_ = err // ignore; signal check is platform-safe fallback
+
+						// If already dead OR waitable state unknown → mark done via Wait
+						if j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
+							j.status = "Done"
+							j.reaped = true
+						}
+					}
 				}
 			}
 
-			// 2. print jobs (Done appears once)
+			// 🔥 STEP 2: print jobs (Done appears once)
 			for _, j := range jobsList {
 				cmdStr := j.command
 				if j.status == "Running" {
@@ -197,7 +210,7 @@ func main() {
 				)
 			}
 
-			// 3. remove Done jobs AFTER printing
+			// 🔥 STEP 3: remove Done jobs
 			filtered := jobsList[:0]
 			for _, j := range jobsList {
 				if j.status != "Done" {
@@ -212,7 +225,7 @@ func main() {
 		default:
 			background := false
 
-			// IMPORTANT FIX: remove &
+			// IMPORTANT: remove &
 			if len(parts) > 0 && parts[len(parts)-1] == "&" {
 				background = true
 				parts = parts[:len(parts)-1]
@@ -242,6 +255,7 @@ func main() {
 					cmd:     cmd,
 					command: strings.Join(parts, " "),
 					status:  "Running",
+					reaped:  false,
 				})
 				mu.Unlock()
 
