@@ -94,11 +94,53 @@ func isBuiltin(cmd string) bool {
 	return false
 }
 
+// reapJobs checks all background jobs for completion, prints a "Done" line
+// for each finished job, removes them from the table, and recalculates markers.
+// Caller must NOT hold mu — this function acquires it internally.
+func reapJobs() {
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Update statuses.
+	for i := range jobsList {
+		j := &jobsList[i]
+		if j.status == "Running" {
+			if j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
+				j.status = "Done"
+			}
+		}
+	}
+
+	// Print Done jobs (with markers from the current full list) and rebuild.
+	n := len(jobsList)
+	var surviving []Job
+	for i := 0; i < n; i++ {
+		j := jobsList[i]
+		dist := n - 1 - i
+		var m string
+		switch dist {
+		case 0:
+			m = "+"
+		case 1:
+			m = "-"
+		default:
+			m = " "
+		}
+		if j.status == "Done" {
+			fmt.Printf("[%d]%s  Done                    %s\n", j.id, m, j.command)
+		} else {
+			surviving = append(surviving, j)
+		}
+	}
+	jobsList = surviving
+}
+
 func main() {
 	reader := bufio.NewReader(os.Stdin)
 	jobCounter := 0
 
 	for {
+		reapJobs()
 		fmt.Print("$ ")
 
 		line, err := reader.ReadString('\n')
@@ -229,31 +271,14 @@ func main() {
 			}
 
 		case "jobs":
-			mu.Lock()
-			// First pass: update statuses for all jobs by checking ProcessState.
-			// The goroutine sets status="Done", but also check ProcessState directly
-			// in case the goroutine hasn't run yet.
-			for i := range jobsList {
-				j := &jobsList[i]
-				if j.status == "Running" {
-					if j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
-						j.status = "Done"
-					}
-				}
-			}
+			// Reap any newly completed jobs first (prints their Done lines).
+			reapJobs()
 
-			// Second pass: print all jobs with markers calculated from the current
-			// full list (including Done entries), then keep only the Running ones.
-			//
-			// Marker assignment is positional within the current list:
-			//   last entry  → "+"
-			//   second-last → "-"
-			//   all others  → " "
+			// Now display the remaining running jobs with fresh markers.
+			mu.Lock()
 			n := len(jobsList)
-			var surviving []Job
 			for i := 0; i < n; i++ {
 				j := jobsList[i]
-
 				dist := n - 1 - i
 				var m string
 				switch dist {
@@ -264,16 +289,8 @@ func main() {
 				default:
 					m = " "
 				}
-
-				if j.status == "Done" {
-					// Print once as Done, then drop from the table.
-					fmt.Printf("[%d]%s  Done                    %s\n", j.id, m, j.command)
-				} else {
-					fmt.Printf("[%d]%s  %-24s%s\n", j.id, m, j.status, j.command+" &")
-					surviving = append(surviving, j)
-				}
+				fmt.Printf("[%d]%s  %-24s%s\n", j.id, m, j.status, j.command+" &")
 			}
-			jobsList = surviving
 			mu.Unlock()
 
 		default:
