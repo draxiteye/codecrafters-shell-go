@@ -38,6 +38,30 @@ func main() {
 			continue
 		}
 
+		// type builtin
+		if strings.HasPrefix(input, "type ") {
+			args := strings.Fields(input)
+
+			if len(args) < 2 {
+				continue
+			}
+
+			switch args[1] {
+			case "jobs":
+				fmt.Println("jobs is a shell builtin")
+			default:
+				path, err := exec.LookPath(args[1])
+				if err == nil {
+					fmt.Printf("%s is %s\n", args[1], path)
+				} else {
+					fmt.Printf("%s: not found\n", args[1])
+				}
+			}
+
+			continue
+		}
+
+		// jobs builtin
 		if input == "jobs" {
 
 			reapBackgroundJobs()
