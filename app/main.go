@@ -10,8 +10,9 @@ import (
 )
 
 type Job struct {
-	id  int
-	cmd string
+	id     int
+	cmd    string
+	status string
 }
 
 var backgroundJobs = make(map[int]Job)
@@ -36,9 +37,26 @@ func main() {
 
 		if input == "jobs" {
 			for i := 1; i <= jobCounter; i++ {
-				for _, job := range backgroundJobs {
+				var targetPid int
+				var targetJob Job
+				found := false
+
+				for pid, job := range backgroundJobs {
 					if job.id == i {
-						fmt.Printf("[%d]   Running                 %s\n", job.id, job.cmd)
+						targetPid = pid
+						targetJob = job
+						found = true
+						break
+					}
+				}
+
+				if found {
+					if targetJob.status == "Done" {
+						cleanCmd := strings.TrimSpace(strings.TrimSuffix(targetJob.cmd, "&"))
+						fmt.Printf("[%d]-  Done                 %s\n", targetJob.id, cleanCmd)
+						delete(backgroundJobs, targetPid)
+					} else {
+						fmt.Printf("[%d]   Running                 %s\n", targetJob.id, targetJob.cmd)
 					}
 				}
 			}
@@ -58,7 +76,7 @@ func main() {
 
 		args := strings.Fields(input)
 		if len(args) > 0 {
-			executeCommand(args[0], args[1:], isBackground, originalInput)
+			executeCommand(args, args[1:], isBackground, originalInput)
 		}
 	}
 }
@@ -72,8 +90,9 @@ func reapBackgroundJobs() {
 			break
 		}
 
-		if _, exists := backgroundJobs[pid]; exists {
-			delete(backgroundJobs, pid)
+		if job, exists := backgroundJobs[pid]; exists {
+			job.status = "Done"
+			backgroundJobs[pid] = job
 		}
 	}
 }
@@ -93,7 +112,7 @@ func executeCommand(command string, args []string, isBackground bool, originalIn
 		
 		jobCounter++
 		pid := cmd.Process.Pid
-		backgroundJobs[pid] = Job{id: jobCounter, cmd: originalInput}
+		backgroundJobs[pid] = Job{id: jobCounter, cmd: originalInput, status: "Running"}
 
 		fmt.Printf("[%d] %d\n", jobCounter, pid)
 	} else {
