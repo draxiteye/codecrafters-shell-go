@@ -46,13 +46,14 @@ func printAndClearDoneJobs() {
 	for _, j := range jobs {
 		select {
 		case <-j.done:
-			// finished
+			// finished - print output then Done notification
 			j.mu.Lock()
 			if len(j.Output) > 0 {
 				fmt.Printf("%s", j.Output)
 			}
 			j.mu.Unlock()
-			fmt.Printf("[%d]+  Done\t%s\n", j.ID, j.Cmd)
+			fmt.Printf("[%d]+  Done                    %s\n", j.ID, j.Cmd)
+			// do NOT add to remaining - job is fully reaped
 		default:
 			remaining = append(remaining, j)
 		}
@@ -260,9 +261,10 @@ func runBuiltin(name string, args []string, stdout, stderr io.Writer) {
 		for _, j := range jobs {
 			select {
 			case <-j.done:
-				fmt.Fprintf(stdout, "[%d]+  Done\t%s\n", j.ID, j.Cmd)
+				// Already done - will be reaped at next prompt; show as Done
+				fmt.Fprintf(stdout, "[%d]   Done                    %s\n", j.ID, j.Cmd)
 			default:
-				fmt.Fprintf(stdout, "[%d]+  Running\t%s\n", j.ID, j.Cmd)
+				fmt.Fprintf(stdout, "[%d]   Running                 %s\n", j.ID, j.Cmd)
 			}
 		}
 	}
@@ -330,7 +332,7 @@ func execute(tokens []string) {
 			fmt.Fprintln(os.Stderr, err)
 			return
 		}
-		job := addJob(os.Getpid(), strings.Join(args, " "))
+		job := addJob(os.Getpid(), strings.Join(args, " ")+" &")
 		fmt.Printf("[%d] %d\n", job.ID, os.Getpid())
 		go func() {
 			runBuiltin(name, rest, pw, pw)
@@ -372,7 +374,7 @@ func execute(tokens []string) {
 			return
 		}
 		pw.Close()
-		job := addJob(cmd.Process.Pid, strings.Join(args, " "))
+		job := addJob(cmd.Process.Pid, strings.Join(args, " ")+" &")
 		fmt.Printf("[%d] %d\n", job.ID, cmd.Process.Pid)
 		go func() {
 			out, _ := io.ReadAll(pr)
