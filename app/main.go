@@ -12,12 +12,13 @@ import (
 type Job struct {
 	id        int
 	cmd       string
+	process   *os.Process
 	status    string
 	doneShown bool
 }
 
 var backgroundJobs = make(map[int]Job)
-var jobCounter = 0
+var jobCounter int
 
 func main() {
 	reader := bufio.NewReader(os.Stdin)
@@ -26,12 +27,14 @@ func main() {
 		reapBackgroundJobs()
 
 		fmt.Print("$ ")
+
 		input, err := reader.ReadString('\n')
 		if err != nil {
 			os.Exit(0)
 		}
 
 		input = strings.TrimSpace(input)
+
 		if input == "" {
 			continue
 		}
@@ -85,7 +88,7 @@ func main() {
 						strings.TrimSuffix(job.cmd, "&"),
 					)
 
-					fmt.Printf("[%d]%s  Done                    %s\n",
+					fmt.Printf("[%d]%s  Done                 %s\n",
 						job.id, marker, cleanCmd)
 
 					if job.doneShown {
@@ -97,7 +100,7 @@ func main() {
 
 				} else {
 
-					fmt.Printf("[%d]%s  Running                 %s\n",
+					fmt.Printf("[%d]%s  Running              %s\n",
 						job.id, marker, job.cmd)
 				}
 			}
@@ -123,28 +126,34 @@ func main() {
 
 		args := strings.Fields(input)
 
-		if len(args) > 0 {
-			executeCommand(args[0], args[1:], isBackground, originalInput)
+		if len(args) == 0 {
+			continue
 		}
+
+		executeCommand(args[0], args[1:], isBackground, originalInput)
 	}
 }
 
 func reapBackgroundJobs() {
 	for {
-		var waitStatus syscall.WaitStatus
+		var status syscall.WaitStatus
 
 		pid, err := syscall.Wait4(
 			-1,
-			&waitStatus,
+			&status,
 			syscall.WNOHANG,
 			nil,
 		)
 
-		if pid <= 0 || err != nil {
+		if err != nil {
 			break
 		}
 
-		if job, exists := backgroundJobs[pid]; exists {
+		if pid == 0 {
+			break
+		}
+
+		if job, ok := backgroundJobs[pid]; ok {
 			job.status = "Done"
 			backgroundJobs[pid] = job
 		}
@@ -167,11 +176,7 @@ func executeCommand(
 		err := cmd.Start()
 
 		if err != nil {
-			fmt.Fprintf(
-				os.Stderr,
-				"%s: command not found\n",
-				command,
-			)
+			fmt.Fprintf(os.Stderr, "%s: command not found\n", command)
 			return
 		}
 
@@ -182,14 +187,14 @@ func executeCommand(
 		backgroundJobs[pid] = Job{
 			id:        jobCounter,
 			cmd:       originalInput,
+			process:   cmd.Process,
 			status:    "Running",
 			doneShown: false,
 		}
 
 		fmt.Printf("[%d] %d\n", jobCounter, pid)
-
-	} else {
-
-		_ = cmd.Run()
+		return
 	}
+
+	_ = cmd.Run()
 }
