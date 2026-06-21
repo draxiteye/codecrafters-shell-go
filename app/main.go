@@ -41,7 +41,7 @@ func main() {
 
 		args := strings.Fields(input)
 		if len(args) > 0 {
-			executeCommand(args, args[1:], isBackground)
+			executeCommand(args[0], args[1:], isBackground)
 		}
 	}
 }
