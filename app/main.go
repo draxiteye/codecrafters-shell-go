@@ -22,7 +22,7 @@ var (
 	jobID    = 0
 )
 
-// ---------------- COMMAND PARSER ----------------
+// ---------------- PARSER ----------------
 
 func parseCommand(input string) []string {
 	var args []string
@@ -61,20 +61,19 @@ func parseCommand(input string) []string {
 	return args
 }
 
-// ---------------- MARKER LOGIC ----------------
+// ---------------- MARKERS ----------------
 
 func getMarkers() map[int]string {
-	type pair struct{ id int }
+	var runningIDs []int
 
-	running := []int{}
 	for _, j := range jobsList {
 		if j.status == "Running" {
-			running = append(running, j.id)
+			runningIDs = append(runningIDs, j.id)
 		}
 	}
 
 	max1, max2 := -1, -1
-	for _, id := range running {
+	for _, id := range runningIDs {
 		if id > max1 {
 			max2 = max1
 			max1 = id
@@ -85,14 +84,16 @@ func getMarkers() map[int]string {
 
 	markers := make(map[int]string)
 	for _, j := range jobsList {
-		if j.id == max1 {
+		switch j.id {
+		case max1:
 			markers[j.id] = "+"
-		} else if j.id == max2 {
+		case max2:
 			markers[j.id] = "-"
-		} else {
+		default:
 			markers[j.id] = " "
 		}
 	}
+
 	return markers
 }
 
@@ -173,7 +174,7 @@ func main() {
 
 			markers := getMarkers()
 
-			// detect finished jobs first
+			// 1. mark finished jobs
 			for i := range jobsList {
 				j := &jobsList[i]
 				if j.status == "Running" && j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
@@ -181,23 +182,22 @@ func main() {
 				}
 			}
 
-			// print all jobs (Done appears once)
+			// 2. print jobs (Done appears once)
 			for _, j := range jobsList {
 				cmdStr := j.command
 				if j.status == "Running" {
 					cmdStr += " &"
 				}
 
-				fmt.Printf("[%d]%s  %-7s %-24s%s\n",
+				fmt.Printf("[%d]%s  %-7s %-24s\n",
 					j.id,
 					markers[j.id],
 					j.status,
 					cmdStr,
-					"",
 				)
 			}
 
-			// remove Done jobs after printing
+			// 3. remove Done jobs AFTER printing
 			filtered := jobsList[:0]
 			for _, j := range jobsList {
 				if j.status != "Done" {
@@ -210,31 +210,39 @@ func main() {
 
 		// ---------------- EXTERNAL COMMANDS ----------------
 		default:
-			path, err := exec.LookPath(cmdName)
+			background := false
+
+			// IMPORTANT FIX: remove &
+			if len(parts) > 0 && parts[len(parts)-1] == "&" {
+				background = true
+				parts = parts[:len(parts)-1]
+			}
+
+			if len(parts) == 0 {
+				continue
+			}
+
+			path, err := exec.LookPath(parts[0])
 			if err != nil {
-				fmt.Println(cmdName + ": command not found")
+				fmt.Println(parts[0] + ": command not found")
 				continue
 			}
 
 			cmd := exec.Command(path, parts[1:]...)
-			cmd.Args[0] = cmdName
+			cmd.Args[0] = parts[0]
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
 
-			// background job
-			if len(parts) > 1 && parts[len(parts)-1] == "&" {
-				parts = parts[:len(parts)-1]
-
+			if background {
 				jobID++
 
 				mu.Lock()
-				job := Job{
+				jobsList = append(jobsList, Job{
 					id:      jobID,
 					cmd:     cmd,
 					command: strings.Join(parts, " "),
 					status:  "Running",
-				}
-				jobsList = append(jobsList, job)
+				})
 				mu.Unlock()
 
 				if err := cmd.Start(); err == nil {
