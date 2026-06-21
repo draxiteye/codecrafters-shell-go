@@ -197,10 +197,78 @@ func executeCommand(
 	isBackground bool,
 	originalInput string,
 ) {
-	cmd := exec.Command(command, args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	var stderrFile *os.File
+	var stdoutFile *os.File
+
+	cleanArgs := []string{}
+
+	for i := 0; i < len(args); i++ {
+
+		if i+1 < len(args) {
+
+			switch args[i] {
+
+			case "2>>":
+				f, err := os.OpenFile(
+					args[i+1],
+					os.O_CREATE|os.O_WRONLY|os.O_APPEND,
+					0644,
+				)
+				if err == nil {
+					stderrFile = f
+				}
+				i++
+				continue
+
+			case "2>":
+				f, err := os.Create(args[i+1])
+				if err == nil {
+					stderrFile = f
+				}
+				i++
+				continue
+
+			case ">>":
+				f, err := os.OpenFile(
+					args[i+1],
+					os.O_CREATE|os.O_WRONLY|os.O_APPEND,
+					0644,
+				)
+				if err == nil {
+					stdoutFile = f
+				}
+				i++
+				continue
+
+			case ">":
+				f, err := os.Create(args[i+1])
+				if err == nil {
+					stdoutFile = f
+				}
+				i++
+				continue
+			}
+		}
+
+		cleanArgs = append(cleanArgs, args[i])
+	}
+
+	cmd := exec.Command(command, cleanArgs...)
 	cmd.Stdin = os.Stdin
+
+	if stdoutFile != nil {
+		cmd.Stdout = stdoutFile
+		defer stdoutFile.Close()
+	} else {
+		cmd.Stdout = os.Stdout
+	}
+
+	if stderrFile != nil {
+		cmd.Stderr = stderrFile
+		defer stderrFile.Close()
+	} else {
+		cmd.Stderr = os.Stderr
+	}
 
 	if isBackground {
 
