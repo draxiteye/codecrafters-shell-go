@@ -142,9 +142,21 @@ func reapJobs() {
 	jobsList = surviving
 }
 
+func nextJobID() int {
+	if len(jobsList) == 0 {
+		return 1
+	}
+	max := 0
+	for _, j := range jobsList {
+		if j.id > max {
+			max = j.id
+		}
+	}
+	return max + 1
+}
+
 func main() {
 	reader := bufio.NewReader(os.Stdin)
-	jobCounter := 0
 
 	for {
 		reapJobs()
@@ -314,21 +326,19 @@ func main() {
 			cmd.Stderr = stderr
 
 			if background {
-				jobCounter++
-
+				mu.Lock()
+				jobID := nextJobID()
 				job := Job{
-					id:      jobCounter,
+					id:      jobID,
 					cmd:     cmd,
 					command: strings.Join(parts, " "),
 					status:  "Running",
 				}
-
-				mu.Lock()
 				jobsList = append(jobsList, job)
 				mu.Unlock()
 
 				if err := cmd.Start(); err == nil {
-					fmt.Printf("[%d] %d\n", jobCounter, cmd.Process.Pid)
+					fmt.Printf("[%d] %d\n", jobID, cmd.Process.Pid)
 				}
 
 			} else {
