@@ -9,7 +9,12 @@ import (
 	"syscall"
 )
 
-var backgroundJobs = make(map[int]int)
+type Job struct {
+	id  int
+	cmd string
+}
+
+var backgroundJobs = make(map[int]Job)
 var jobCounter = 0
 
 func main() {
@@ -29,7 +34,19 @@ func main() {
 			continue
 		}
 
+		if input == "jobs" {
+			for i := 1; i <= jobCounter; i++ {
+				for _, job := range backgroundJobs {
+					if job.id == i {
+						fmt.Printf("[%d]   Running                 %s\n", job.id, job.cmd)
+					}
+				}
+			}
+			continue
+		}
+
 		isBackground := false
+		originalInput := input
 		if strings.HasSuffix(input, "&") {
 			isBackground = true
 			input = strings.TrimSpace(strings.TrimSuffix(input, "&"))
@@ -41,7 +58,7 @@ func main() {
 
 		args := strings.Fields(input)
 		if len(args) > 0 {
-			executeCommand(args[0], args[1:], isBackground)
+			executeCommand(args[0], args[1:], isBackground, originalInput)
 		}
 	}
 }
@@ -61,7 +78,7 @@ func reapBackgroundJobs() {
 	}
 }
 
-func executeCommand(command string, args []string, isBackground bool) {
+func executeCommand(command string, args []string, isBackground bool, originalInput string) {
 	cmd := exec.Command(command, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -76,7 +93,7 @@ func executeCommand(command string, args []string, isBackground bool) {
 		
 		jobCounter++
 		pid := cmd.Process.Pid
-		backgroundJobs[pid] = jobCounter
+		backgroundJobs[pid] = Job{id: jobCounter, cmd: originalInput}
 
 		fmt.Printf("[%d] %d\n", jobCounter, pid)
 	} else {
