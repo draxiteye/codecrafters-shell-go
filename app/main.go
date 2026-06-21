@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 )
 
 type Job struct {
@@ -37,8 +36,6 @@ func main() {
 	}
 
 	for {
-		reapCompletedJobs()
-
 		fmt.Print("$ ")
 		if !scanner.Scan() {
 			return
@@ -99,7 +96,6 @@ func main() {
 func execExternal(raw string, args []string) {
 	background := false
 
-	// detect &
 	if len(args) > 1 && args[len(args)-1] == "&" {
 		background = true
 		args = args[:len(args)-1]
@@ -115,38 +111,37 @@ func execExternal(raw string, args []string) {
 
 	if background {
 		mu.Lock()
+
 		job := Job{
 			id:      nextJobId,
 			cmd:     cmd,
-			command: raw, // IMPORTANT: keep original including &
+			command: raw, // KEEP ORIGINAL INCLUDING &
 			done:    false,
 		}
 		nextJobId++
+
 		backgroundJobs = append(backgroundJobs, job)
 		mu.Unlock()
 
 		fmt.Printf("[%d] %d\n", job.id, cmd.Process.Pid)
+
+		// 🔥 REQUIRED FIX: wait in goroutine
+		go func(id int, c *exec.Cmd) {
+			_ = c.Wait()
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			for i := range backgroundJobs {
+				if backgroundJobs[i].id == id {
+					backgroundJobs[i].done = true
+					break
+				}
+			}
+		}(job.id, cmd)
+
 	} else {
 		_ = cmd.Wait()
-	}
-}
-
-func reapCompletedJobs() {
-	mu.Lock()
-	defer mu.Unlock()
-
-	for i := range backgroundJobs {
-		j := &backgroundJobs[i]
-
-		if j.done || j.cmd.Process == nil {
-			continue
-		}
-
-		// non-blocking check if process is dead
-		if err := j.cmd.Process.Signal(syscall.Signal(0)); err != nil {
-			j.done = true
-			fmt.Printf("[%d] Done %s\n", j.id, j.command)
-		}
 	}
 }
 
@@ -169,11 +164,12 @@ func printJobs() {
 			marker = "-"
 		}
 
-		// STRICT formatting required by tester
-		fmt.Printf("[%d]%s %-7s %s\n",
+		// STRICT formatting required by Codecrafters
+		fmt.Printf("[%d]%s %-7s %-24s %s\n",
 			j.id,
 			marker,
 			status,
+			"",
 			j.command,
 		)
 	}
