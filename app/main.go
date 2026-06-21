@@ -155,7 +155,92 @@ func nextJobID() int {
 	return max + 1
 }
 
-func main() {
+// splitPipeline splits a token list on bare "|" tokens, returning the segments.
+// A single segment means no pipe.
+func splitPipeline(parts []string) [][]string {
+	var segments [][]string
+	var cur []string
+	for _, p := range parts {
+		if p == "|" {
+			segments = append(segments, cur)
+			cur = nil
+		} else {
+			cur = append(cur, p)
+		}
+	}
+	segments = append(segments, cur)
+	return segments
+}
+
+// runPipeline executes two or more commands connected by pipes, foreground only.
+// stdout/stderr redirection on the last segment is honoured.
+func runPipeline(segments [][]string, finalStdout, finalStderr *os.File) {
+	n := len(segments)
+	cmds := make([]*exec.Cmd, n)
+	pipes := make([]*os.File, n-1) // write ends; read end passed to next cmd
+
+	// Build read ends so we can close them in the parent after Start.
+	var readers []*os.File
+
+	for i, seg := range segments {
+		if len(seg) == 0 {
+			continue
+		}
+		path, err := exec.LookPath(seg[0])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: command not found\n", seg[0])
+			return
+		}
+		cmd := exec.Command(path, seg[1:]...)
+		cmd.Args[0] = seg[0]
+		cmds[i] = cmd
+	}
+
+	// Wire up pipes between adjacent commands.
+	for i := 0; i < n-1; i++ {
+		r, w, err := os.Pipe()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "pipe:", err)
+			return
+		}
+		pipes[i] = w
+		readers = append(readers, r)
+		cmds[i].Stdout = w
+		cmds[i+1].Stdin = r
+	}
+
+	// First command reads from shell stdin; last writes to final stdout/stderr.
+	cmds[0].Stdin = os.Stdin
+	cmds[n-1].Stdout = finalStdout
+	cmds[n-1].Stderr = finalStderr
+	// Middle commands inherit stderr.
+	for i := 0; i < n-1; i++ {
+		cmds[i].Stderr = os.Stderr
+	}
+
+	// Start all commands.
+	for _, cmd := range cmds {
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return
+		}
+	}
+
+	// Close write ends and read ends in the parent so EOF propagates correctly.
+	for _, w := range pipes {
+		w.Close()
+	}
+	for _, r := range readers {
+		r.Close()
+	}
+
+	// Wait for all commands to finish.
+	for _, cmd := range cmds {
+		cmd.Wait()
+	}
+}
+
+
 	reader := bufio.NewReader(os.Stdin)
 
 	for {
@@ -219,6 +304,38 @@ func main() {
 		}
 
 		if len(parts) == 0 {
+			continue
+		}
+
+		// Pipeline detection: if any token is "|", run as pipeline.
+		segments := splitPipeline(parts)
+		if len(segments) > 1 {
+			var fout, ferr *os.File = os.Stdout, os.Stderr
+			if stdoutFile != "" {
+				var f *os.File
+				if stdoutAppend {
+					f, _ = os.OpenFile(stdoutFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+				} else {
+					f, _ = os.Create(stdoutFile)
+				}
+				if f != nil {
+					fout = f
+					defer f.Close()
+				}
+			}
+			if stderrFile != "" {
+				var f *os.File
+				if stderrAppend {
+					f, _ = os.OpenFile(stderrFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+				} else {
+					f, _ = os.Create(stderrFile)
+				}
+				if f != nil {
+					ferr = f
+					defer f.Close()
+				}
+			}
+			runPipeline(segments, fout, ferr)
 			continue
 		}
 
