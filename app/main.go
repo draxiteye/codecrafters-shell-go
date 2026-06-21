@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -14,221 +13,307 @@ type Job struct {
 	id      int
 	cmd     *exec.Cmd
 	command string
-	done    bool
+	status  string
 }
 
 var (
-	backgroundJobs []Job
-	nextJobId      = 1
-	mu             sync.Mutex
+	jobsList []Job
+	mu       sync.Mutex
 )
 
-func main() {
-	scanner := bufio.NewScanner(os.Stdin)
+func parseCommand(input string) []string {
+	var args []string
+	var current strings.Builder
 
-	builtins := map[string]bool{
-		"echo": true,
-		"exit": true,
-		"type": true,
-		"pwd":  true,
-		"cd":   true,
-		"jobs": true,
+	inSingle := false
+	inDouble := false
+
+	for i := 0; i < len(input); i++ {
+		c := input[i]
+
+		if inDouble && c == '\\' {
+			if i+1 < len(input) {
+				n := input[i+1]
+				if n == '"' || n == '\\' {
+					current.WriteByte(n)
+					i++
+					continue
+				}
+				current.WriteByte('\\')
+				continue
+			}
+		}
+
+		if !inSingle && !inDouble && c == '\\' {
+			if i+1 < len(input) {
+				current.WriteByte(input[i+1])
+				i++
+			}
+			continue
+		}
+
+		switch c {
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			} else {
+				current.WriteByte(c)
+			}
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			} else {
+				current.WriteByte(c)
+			}
+		case ' ', '\t':
+			if inSingle || inDouble {
+				current.WriteByte(c)
+			} else {
+				if current.Len() > 0 {
+					args = append(args, current.String())
+					current.Reset()
+				}
+			}
+		default:
+			current.WriteByte(c)
+		}
 	}
+
+	if current.Len() > 0 {
+		args = append(args, current.String())
+	}
+
+	return args
+}
+
+func isBuiltin(cmd string) bool {
+	switch cmd {
+	case "exit", "echo", "pwd", "cd", "type", "jobs":
+		return true
+	}
+	return false
+}
+
+func marker(i int) string {
+	n := len(jobsList) - 1 - i
+	if n == 0 {
+		return "+"
+	}
+	if n == 1 {
+		return "-"
+	}
+	return " "
+}
+
+func main() {
+	reader := bufio.NewReader(os.Stdin)
+	jobCounter := 0
 
 	for {
 		fmt.Print("$ ")
-		if !scanner.Scan() {
+
+		line, err := reader.ReadString('\n')
+		if err != nil {
 			return
 		}
 
-		line := strings.TrimSpace(scanner.Text())
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 
-		args := parseArgument(line)
-		if len(args) == 0 {
+		parts := parseCommand(line)
+		if len(parts) == 0 {
 			continue
 		}
 
-		switch args[0] {
+		var stdoutFile, stderrFile string
+		stdoutAppend := false
+		stderrAppend := false
+
+		for i := 0; i < len(parts); i++ {
+			switch parts[i] {
+			case ">", "1>":
+				if i+1 < len(parts) {
+					stdoutFile = parts[i+1]
+					parts = append(parts[:i], parts[i+2:]...)
+					i--
+				}
+			case ">>", "1>>":
+				if i+1 < len(parts) {
+					stdoutFile = parts[i+1]
+					stdoutAppend = true
+					parts = append(parts[:i], parts[i+2:]...)
+					i--
+				}
+			case "2>":
+				if i+1 < len(parts) {
+					stderrFile = parts[i+1]
+					parts = append(parts[:i], parts[i+2:]...)
+					i--
+				}
+			case "2>>":
+				if i+1 < len(parts) {
+					stderrFile = parts[i+1]
+					stderrAppend = true
+					parts = append(parts[:i], parts[i+2:]...)
+					i--
+				}
+			}
+		}
+
+		background := false
+		if len(parts) > 0 && parts[len(parts)-1] == "&" {
+			background = true
+			parts = parts[:len(parts)-1]
+		}
+
+		if len(parts) == 0 {
+			continue
+		}
+
+		cmdName := parts[0]
+
+		var stdout = os.Stdout
+		var stderr = os.Stderr
+
+		if stdoutFile != "" {
+			var f *os.File
+			var err error
+			if stdoutAppend {
+				f, err = os.OpenFile(stdoutFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+			} else {
+				f, err = os.Create(stdoutFile)
+			}
+			if err == nil {
+				stdout = f
+				defer f.Close()
+			}
+		}
+
+		if stderrFile != "" {
+			var f *os.File
+			var err error
+			if stderrAppend {
+				f, err = os.OpenFile(stderrFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+			} else {
+				f, err = os.Create(stderrFile)
+			}
+			if err == nil {
+				stderr = f
+				defer f.Close()
+			}
+		}
+
+		switch cmdName {
 
 		case "exit":
-			return
+			os.Exit(0)
 
 		case "echo":
-			fmt.Println(strings.Join(args[1:], " "))
+			fmt.Fprintln(stdout, strings.Join(parts[1:], " "))
 
 		case "pwd":
 			dir, _ := os.Getwd()
-			fmt.Println(dir)
+			fmt.Fprintln(stdout, dir)
 
 		case "cd":
-			target := ""
-			if len(args) > 1 {
-				target = args[1]
+			dir := parts[1]
+			if dir == "~" {
+				dir = os.Getenv("HOME")
 			}
-			if target == "" || target == "~" {
-				target = os.Getenv("HOME")
+			if err := os.Chdir(dir); err != nil {
+				fmt.Fprintf(stderr, "cd: %s: No such file or directory\n", parts[1])
 			}
-			_ = os.Chdir(target)
 
 		case "type":
-			if len(args) > 1 {
-				if builtins[args[1]] {
-					fmt.Printf("%s is a shell builtin\n", args[1])
-				} else if p := getPath(args[1]); p != "" {
-					fmt.Printf("%s is %s\n", args[1], p)
+			target := parts[1]
+			if isBuiltin(target) {
+				fmt.Fprintf(stdout, "%s is a shell builtin\n", target)
+			} else {
+				path, err := exec.LookPath(target)
+				if err != nil {
+					fmt.Fprintf(stdout, "%s: not found\n", target)
 				} else {
-					fmt.Printf("%s: not found\n", args[1])
+					fmt.Fprintf(stdout, "%s is %s\n", target, path)
 				}
 			}
 
 		case "jobs":
-			printJobs()
+			mu.Lock()
+			i := 0
+			for i < len(jobsList) {
+				j := &jobsList[i]
+
+				if j.status == "Running" {
+					if j.cmd.ProcessState != nil && j.cmd.ProcessState.Exited() {
+						j.status = "Done"
+					}
+				}
+
+				if j.status == "Done" {
+					fmt.Printf("[%d]+  Done                    %s\n", j.id, j.command)
+					jobsList = append(jobsList[:i], jobsList[i+1:]...)
+					continue
+				}
+
+				cmdStr := j.command
+				if j.status == "Running" {
+					cmdStr += " &"
+				}
+
+				fmt.Printf("[%d]%s  %-24s%s\n",
+					j.id,
+					marker(i),
+					j.status,
+					cmdStr,
+				)
+
+				i++
+			}
+			mu.Unlock()
 
 		default:
-			execExternal(line, args)
-		}
-	}
-}
+			path, err := exec.LookPath(cmdName)
+			if err != nil {
+				fmt.Fprintf(stderr, "%s: command not found\n", cmdName)
+				continue
+			}
 
-func execExternal(raw string, args []string) {
-	background := false
+			cmd := exec.Command(path, parts[1:]...)
+			cmd.Args[0] = cmdName
+			cmd.Stdout = stdout
+			cmd.Stderr = stderr
 
-	if len(args) > 1 && args[len(args)-1] == "&" {
-		background = true
-		args = args[:len(args)-1]
-	}
+			if background {
+				jobCounter++
 
-	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Dir, _ = os.Getwd()
-
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "%s: command not found\n", args[0])
-		return
-	}
-
-	if background {
-		mu.Lock()
-
-		job := Job{
-			id:      nextJobId,
-			cmd:     cmd,
-			command: raw, // KEEP ORIGINAL INCLUDING &
-			done:    false,
-		}
-		nextJobId++
-
-		backgroundJobs = append(backgroundJobs, job)
-		mu.Unlock()
-
-		fmt.Printf("[%d] %d\n", job.id, cmd.Process.Pid)
-
-		// 🔥 REQUIRED FIX: wait in goroutine
-		go func(id int, c *exec.Cmd) {
-			_ = c.Wait()
-
-			mu.Lock()
-			defer mu.Unlock()
-
-			for i := range backgroundJobs {
-				if backgroundJobs[i].id == id {
-					backgroundJobs[i].done = true
-					break
+				job := Job{
+					id:      jobCounter,
+					cmd:     cmd,
+					command: strings.Join(parts, " "),
+					status:  "Running",
 				}
-			}
-		}(job.id, cmd)
 
-	} else {
-		_ = cmd.Wait()
-	}
-}
+				mu.Lock()
+				jobsList = append(jobsList, job)
+				idx := len(jobsList) - 1
+				mu.Unlock()
 
-func printJobs() {
-	mu.Lock()
-	defer mu.Unlock()
+				if err := cmd.Start(); err == nil {
+					fmt.Printf("[%d] %d\n", jobCounter, cmd.Process.Pid)
 
-	for i := range backgroundJobs {
-		j := backgroundJobs[i]
+					go func(j *Job, c *exec.Cmd) {
+						_ = c.Wait()
+						mu.Lock()
+						j.status = "Done"
+						mu.Unlock()
+					}(&jobsList[idx], cmd)
+				}
 
-		status := "Running"
-		if j.done {
-			status = "Done"
-		}
-
-		marker := " "
-		if i == len(backgroundJobs)-1 {
-			marker = "+"
-		} else if i == len(backgroundJobs)-2 {
-			marker = "-"
-		}
-
-		// STRICT formatting required by Codecrafters
-		fmt.Printf("[%d]%s %-7s %-24s %s\n",
-			j.id,
-			marker,
-			status,
-			"",
-			j.command,
-		)
-	}
-}
-
-func getPath(cmd string) string {
-	path := os.Getenv("PATH")
-	for _, dir := range strings.Split(path, ":") {
-		full := filepath.Join(dir, cmd)
-		if info, err := os.Stat(full); err == nil && info.Mode()&0111 != 0 {
-			return full
-		}
-	}
-	return ""
-}
-
-func parseArgument(s string) []string {
-	var res []string
-	var cur strings.Builder
-	inS, inD := false, false
-
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-
-		if inS {
-			if c == '\'' {
-				inS = false
 			} else {
-				cur.WriteByte(c)
+				_ = cmd.Run()
 			}
-			continue
-		}
-
-		if inD {
-			if c == '"' {
-				inD = false
-			} else {
-				cur.WriteByte(c)
-			}
-			continue
-		}
-
-		if c == ' ' {
-			if cur.Len() > 0 {
-				res = append(res, cur.String())
-				cur.Reset()
-			}
-		} else if c == '\'' {
-			inS = true
-		} else if c == '"' {
-			inD = true
-		} else {
-			cur.WriteByte(c)
 		}
 	}
-
-	if cur.Len() > 0 {
-		res = append(res, cur.String())
-	}
-
-	return res
 }
