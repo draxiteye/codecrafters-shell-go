@@ -8,13 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 type Job struct {
-	id          int
-	cmd         *exec.Cmd
-	commandLine string
-	status      string // "Running" or "Done"
+	id      int
+	cmd     *exec.Cmd
+	command string
+	done    bool
 }
 
 var (
@@ -36,6 +37,8 @@ func main() {
 	}
 
 	for {
+		reapCompletedJobs()
+
 		fmt.Print("$ ")
 		if !scanner.Scan() {
 			return
@@ -96,7 +99,8 @@ func main() {
 func execExternal(raw string, args []string) {
 	background := false
 
-	if args[len(args)-1] == "&" {
+	// detect &
+	if len(args) > 1 && args[len(args)-1] == "&" {
 		background = true
 		args = args[:len(args)-1]
 	}
@@ -110,37 +114,39 @@ func execExternal(raw string, args []string) {
 	}
 
 	if background {
+		mu.Lock()
 		job := Job{
-			id:          nextJobId,
-			cmd:         cmd,
-			commandLine: strings.TrimSpace(strings.TrimSuffix(raw, "&")),
-			status:      "Running",
+			id:      nextJobId,
+			cmd:     cmd,
+			command: raw, // IMPORTANT: keep original including &
+			done:    false,
 		}
 		nextJobId++
-
-		mu.Lock()
 		backgroundJobs = append(backgroundJobs, job)
 		mu.Unlock()
 
 		fmt.Printf("[%d] %d\n", job.id, cmd.Process.Pid)
-
-		// 🔥 KEY FIX: wait in background
-		go func(jid int, c *exec.Cmd) {
-			_ = c.Wait()
-
-			mu.Lock()
-			defer mu.Unlock()
-
-			for i := range backgroundJobs {
-				if backgroundJobs[i].id == jid {
-					backgroundJobs[i].status = "Done"
-					break
-				}
-			}
-		}(job.id, cmd)
-
 	} else {
 		_ = cmd.Wait()
+	}
+}
+
+func reapCompletedJobs() {
+	mu.Lock()
+	defer mu.Unlock()
+
+	for i := range backgroundJobs {
+		j := &backgroundJobs[i]
+
+		if j.done || j.cmd.Process == nil {
+			continue
+		}
+
+		// non-blocking check if process is dead
+		if err := j.cmd.Process.Signal(syscall.Signal(0)); err != nil {
+			j.done = true
+			fmt.Printf("[%d] Done %s\n", j.id, j.command)
+		}
 	}
 }
 
@@ -151,6 +157,11 @@ func printJobs() {
 	for i := range backgroundJobs {
 		j := backgroundJobs[i]
 
+		status := "Running"
+		if j.done {
+			status = "Done"
+		}
+
 		marker := " "
 		if i == len(backgroundJobs)-1 {
 			marker = "+"
@@ -158,8 +169,13 @@ func printJobs() {
 			marker = "-"
 		}
 
-		// spacing matters for tester
-		fmt.Printf("[%d]%s %-7s %s\n", j.id, marker, j.status, j.commandLine)
+		// STRICT formatting required by tester
+		fmt.Printf("[%d]%s %-7s %s\n",
+			j.id,
+			marker,
+			status,
+			j.command,
+		)
 	}
 }
 
