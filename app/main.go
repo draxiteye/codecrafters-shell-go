@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,286 +11,298 @@ import (
 )
 
 type Job struct {
-	ID        int
-	PID       int
-	Command   string
-	Status    string
-	DoneShown bool
+	id            int
+	cmd           *exec.Cmd
+	commandLine   string
+	doneDisplayed bool
 }
 
-var jobs []Job
-var nextJobID = 1
-
-func parseLine(s string) []string {
-	var args []string
-	var cur strings.Builder
-	inSingle := false
-	inDouble := false
-
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-
-		if inSingle {
-			if ch == '\'' {
-				inSingle = false
-			} else {
-				cur.WriteByte(ch)
-			}
-			continue
-		}
-
-		if inDouble {
-			if ch == '"' {
-				inDouble = false
-				continue
-			}
-			if ch == '\\' && i+1 < len(s) {
-				n := s[i+1]
-				if n == '"' || n == '\\' || n == '$' || n == '`' {
-					cur.WriteByte(n)
-					i++
-					continue
-				}
-			}
-			cur.WriteByte(ch)
-			continue
-		}
-
-		switch ch {
-		case '\'':
-			inSingle = true
-		case '"':
-			inDouble = true
-		case '\\':
-			if i+1 < len(s) {
-				cur.WriteByte(s[i+1])
-				i++
-			}
-		case ' ', '\t':
-			if cur.Len() > 0 {
-				args = append(args, cur.String())
-				cur.Reset()
-			}
-		default:
-			cur.WriteByte(ch)
-		}
-	}
-
-	if cur.Len() > 0 {
-		args = append(args, cur.String())
-	}
-	return args
-}
-
-func reapJobs() {
-	for {
-		var st syscall.WaitStatus
-		pid, _ := syscall.Wait4(-1, &st, syscall.WNOHANG, nil)
-		if pid <= 0 {
-			break
-		}
-		for i := range jobs {
-			if jobs[i].PID == pid {
-				jobs[i].Status = "Done"
-			}
-		}
-	}
-}
+var backgroundJobs []Job
+var nextJobId = 1
 
 func main() {
-	r := bufio.NewReader(os.Stdin)
+	scanner := bufio.NewScanner(os.Stdin)
+
+	builtins := map[string]bool{
+		"echo": true,
+		"exit": true,
+		"type": true,
+		"pwd":  true,
+		"cd":   true,
+		"jobs": true,
+	}
 
 	for {
-		reapJobs()
-		fmt.Print("$ ")
+		reapCompletedJobs()
 
-		line, err := r.ReadString('\n')
-		if err != nil {
+		fmt.Print("$ ")
+		if !scanner.Scan() {
 			return
 		}
 
-		line = strings.TrimSpace(line)
+		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
 
-		if line == "jobs" {
-			showJobs()
-			continue
-		}
-
-		bg := false
-		if strings.HasSuffix(line, "&") {
-			bg = true
-			line = strings.TrimSpace(strings.TrimSuffix(line, "&"))
-		}
-
-		args := parseLine(line)
+		raw := line
+		args := parseArgument(line)
 		if len(args) == 0 {
 			continue
 		}
 
-		runCommand(args, bg, line)
+		// redirection
+		var outFile, errFile string
+		appendOut, appendErr := false, false
+
+		for i := 0; i < len(args); i++ {
+			if args[i] == ">>" || args[i] == "1>>" {
+				if i+1 < len(args) {
+					outFile = args[i+1]
+					appendOut = true
+					args = append(args[:i], args[i+2:]...)
+					i--
+				}
+			} else if args[i] == ">" || args[i] == "1>" {
+				if i+1 < len(args) {
+					outFile = args[i+1]
+					appendOut = false
+					args = append(args[:i], args[i+2:]...)
+					i--
+				}
+			}
+		}
+
+		for i := 0; i < len(args); i++ {
+			if args[i] == "2>>" {
+				if i+1 < len(args) {
+					errFile = args[i+1]
+					appendErr = true
+					args = append(args[:i], args[i+2:]...)
+					i--
+				}
+			} else if args[i] == "2>" {
+				if i+1 < len(args) {
+					errFile = args[i+1]
+					appendErr = false
+					args = append(args[:i], args[i+2:]...)
+					i--
+				}
+			}
+		}
+
+		cmd := args[0]
+
+		switch cmd {
+
+		case "exit":
+			return
+
+		case "echo":
+			fmt.Println(strings.Join(args[1:], " "))
+
+		case "pwd":
+			dir, _ := os.Getwd()
+			fmt.Println(dir)
+
+		case "cd":
+			target := ""
+			if len(args) > 1 {
+				target = args[1]
+			}
+
+			if target == "" || target == "~" {
+				target = os.Getenv("HOME")
+			} else if strings.HasPrefix(target, "/") {
+				// absolute
+			} else {
+				cur, _ := os.Getwd()
+				target = filepath.Join(cur, target)
+			}
+
+			err := os.Chdir(target)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "cd: %s: No such file or directory\n", args[1])
+			}
+
+		case "type":
+			if len(args) > 1 {
+				if builtins[args[1]] {
+					fmt.Printf("%s is a shell builtin\n", args[1])
+				} else {
+					if p := getPath(args[1]); p != "" {
+						fmt.Printf("%s is %s\n", args[1], p)
+					} else {
+						fmt.Printf("%s: not found\n", args[1])
+					}
+				}
+			}
+
+		case "jobs":
+			printJobs()
+
+		default:
+			execExternal(raw, args, outFile, errFile, appendOut, appendErr)
+		}
 	}
 }
 
-func showJobs() {
-	active := []int{}
-	for i := range jobs {
-		if !(jobs[i].Status == "Done" && jobs[i].DoneShown) {
-			active = append(active, i)
+func execExternal(raw string, args []string, outFile, errFile string, appendOut, appendErr bool) {
+	background := false
+
+	if len(args) > 1 && args[len(args)-1] == "&" {
+		background = true
+		args = args[:len(args)-1]
+	}
+
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, _ = os.Getwd()
+
+	if outFile != "" {
+		f := openFile(outFile, appendOut)
+		cmd.Stdout = f
+	} else {
+		cmd.Stdout = os.Stdout
+	}
+
+	if errFile != "" {
+		f := openFile(errFile, appendErr)
+		cmd.Stderr = f
+	} else {
+		cmd.Stderr = os.Stderr
+	}
+
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: command not found\n", args[0])
+		return
+	}
+
+	if background {
+		job := Job{
+			id:          nextJobId,
+			cmd:         cmd,
+			commandLine: raw,
+		}
+		nextJobId++
+		backgroundJobs = append(backgroundJobs, job)
+		fmt.Printf("[%d] %d\n", job.id, cmd.Process.Pid)
+	} else {
+		cmd.Wait()
+	}
+}
+
+func openFile(name string, appendMode bool) *os.File {
+	flag := os.O_CREATE | os.O_WRONLY
+	if appendMode {
+		flag |= os.O_APPEND
+	} else {
+		flag |= os.O_TRUNC
+	}
+	f, _ := os.OpenFile(name, flag, 0644)
+	return f
+}
+
+func getPath(cmd string) string {
+	path := os.Getenv("PATH")
+	for _, dir := range strings.Split(path, ":") {
+		full := filepath.Join(dir, cmd)
+		if info, err := os.Stat(full); err == nil && info.Mode()&0111 != 0 {
+			return full
+		}
+	}
+	return ""
+}
+
+func parseArgument(s string) []string {
+	var res []string
+	var cur strings.Builder
+	inS, inD := false, false
+
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+
+		if inS {
+			if c == '\'' {
+				inS = false
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+
+		if inD {
+			if c == '"' {
+				inD = false
+			} else if c == '\\' && i+1 < len(s) {
+				n := s[i+1]
+				if n == '"' || n == '\\' || n == '$' || n == '`' {
+					cur.WriteByte(n)
+					i++
+				} else {
+					cur.WriteByte(c)
+				}
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+
+		if c == '\'' {
+			inS = true
+		} else if c == '"' {
+			inD = true
+		} else if c == ' ' {
+			if cur.Len() > 0 {
+				res = append(res, cur.String())
+				cur.Reset()
+			}
+		} else if c == '\\' && i+1 < len(s) {
+			i++
+			cur.WriteByte(s[i])
+		} else {
+			cur.WriteByte(c)
 		}
 	}
 
-	max1, max2 := -1, -1
-	for _, idx := range active {
-		id := jobs[idx].ID
-		if id > max1 {
-			max2 = max1
-			max1 = id
-		} else if id > max2 {
-			max2 = id
-		}
+	if cur.Len() > 0 {
+		res = append(res, cur.String())
 	}
 
-	var remove []int
+	return res
+}
 
-	for _, idx := range active {
-		j := &jobs[idx]
+func reapCompletedJobs() {
+	i := 0
+	for i < len(backgroundJobs) {
+		job := backgroundJobs[i]
 
+		if job.cmd.ProcessState != nil {
+			i++
+			continue
+		}
+
+		if job.cmd.Process.Signal(syscall.Signal(0)) != nil {
+			fmt.Printf("[%d] Done %s\n", job.id, job.commandLine)
+			backgroundJobs = append(backgroundJobs[:i], backgroundJobs[i+1:]...)
+		} else {
+			i++
+		}
+	}
+}
+
+func printJobs() {
+	for i, j := range backgroundJobs {
+		status := "Running"
+		if j.cmd.ProcessState != nil {
+			status = "Done"
+		}
 		marker := " "
-		if j.ID == max1 {
+		if i == len(backgroundJobs)-1 {
 			marker = "+"
-		} else if j.ID == max2 {
+		}
+		if i == len(backgroundJobs)-2 {
 			marker = "-"
 		}
-
-		cmd := strings.TrimSpace(strings.TrimSuffix(j.Command, "&"))
-
-		fmt.Printf("[%d]%s  %-22s %s\n", j.ID, marker, j.Status, cmd)
-
-		if j.Status == "Done" {
-			if j.DoneShown {
-				remove = append(remove, idx)
-			} else {
-				j.DoneShown = true
-			}
-		}
-	}
-
-	for i := len(remove) - 1; i >= 0; i-- {
-		idx := remove[i]
-		jobs = append(jobs[:idx], jobs[idx+1:]...)
-	}
-}
-
-func runCommand(args []string, bg bool, original string) {
-	switch args[0] {
-	case "exit":
-		os.Exit(0)
-
-	case "echo":
-		fmt.Println(strings.Join(args[1:], " "))
-		return
-
-	case "pwd":
-		wd, _ := os.Getwd()
-		fmt.Println(wd)
-		return
-
-	case "cd":
-		if len(args) < 2 {
-			return
-		}
-		target := args[1]
-		if target == "~" {
-			target = os.Getenv("HOME")
-		}
-		if err := os.Chdir(target); err != nil {
-			fmt.Printf("cd: %s: No such file or directory\n", args[1])
-		}
-		return
-
-	case "type":
-		if len(args) < 2 {
-			return
-		}
-		t := args[1]
-		switch t {
-		case "echo", "exit", "type", "pwd", "cd", "jobs":
-			fmt.Printf("%s is a shell builtin\n", t)
-		default:
-			if p, err := exec.LookPath(t); err == nil {
-				fmt.Printf("%s is %s\n", t, p)
-			} else {
-				fmt.Printf("%s: not found\n", t)
-			}
-		}
-		return
-	}
-
-	var stdout io.Writer = os.Stdout
-	var stderr io.Writer = os.Stderr
-
-	clean := []string{}
-	for i := 0; i < len(args); i++ {
-		if i+1 < len(args) {
-			switch args[i] {
-			case ">", "1>":
-				f, _ := os.Create(args[i+1])
-				stdout = f
-				i++
-				continue
-			case ">>", "1>>":
-				f, _ := os.OpenFile(args[i+1], os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-				stdout = f
-				i++
-				continue
-			case "2>":
-				f, _ := os.Create(args[i+1])
-				stderr = f
-				i++
-				continue
-			case "2>>":
-				f, _ := os.OpenFile(args[i+1], os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-				stderr = f
-				i++
-				continue
-			}
-		}
-		clean = append(clean, args[i])
-	}
-
-	cmd := exec.Command(clean[0], clean[1:]...)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	cmd.Stdin = os.Stdin
-
-	if bg {
-		if err := cmd.Start(); err != nil {
-			fmt.Printf("%s: command not found\n", clean[0])
-			return
-		}
-
-		jobs = append(jobs, Job{
-			ID:      nextJobID,
-			PID:     cmd.Process.Pid,
-			Command: original + " &",
-			Status:  "Running",
-		})
-
-		fmt.Printf("[%d] %d\n", nextJobID, cmd.Process.Pid)
-		nextJobID++
-		return
-	}
-
-	err := cmd.Run()
-	if err != nil {
-		if _, ok := err.(*exec.ExitError); ok {
-			return
-		}
-		if _, e := exec.LookPath(filepath.Base(clean[0])); e != nil {
-			fmt.Printf("%s: command not found\n", clean[0])
-		}
+		fmt.Printf("[%d]%s %s %s\n", j.id, marker, status, j.commandLine)
 	}
 }
